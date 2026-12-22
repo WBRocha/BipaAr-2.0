@@ -1,0 +1,46 @@
+# === PLANILHAS E DADOS PATRIMONIAIS (NUNCA SUBIR) ===
+*.xlsx
+*.xls
+*.xlsm
+*.csv
+~$*.xlsx
+Relatorio_AR_*.xlsx
+
+# === FILAS, LOGS E DADOS TEMPORÁRIOS ===
+fila_ar_temp.json
+*.json
+!manifest.json
+*.log
+*.tmp
+*.bak
+
+# === CREDENCIAIS, SESSÕES E VARIÁVEIS DE AMBIENTE ===
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+cookies*
+*token*
+*session*
+
+# === PYTHON E AMBIENTE VIRTUAL ===
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+.venv/
+env/
+
+# === NAVEGADOR / PLAYWRIGHT ===
+playwright-report/
+test-results/
+.playwright/
+user_data/
+
+# === SISTEMA OPERACIONAL E EDITORES ===
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
