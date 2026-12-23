@@ -17,6 +17,7 @@ from app.servicos import (
     criar_usuario,
     limpar_fila_confirmada,
     listar_fila,
+    listar_historico,
     listar_opcoes_cadastro,
     redefinir_senha_usuario,
     remover_da_fila,
@@ -212,9 +213,13 @@ def criar_handler(estado: Estado):
                 self._fila_limpar(usuario, csrf, formulario)
                 return
 
-            if caminho == "/historico":
-                corpo = "<h1>Histórico</h1><p>Esta tela entra na etapa 6. Nenhum relatório é exibido por aqui ainda.</p>"
-                self._html(200, pagina("Histórico", corpo, usuario, csrf))
+            if caminho == "/historico" and self.command == "GET":
+                termo = parametros.get("q", [""])[-1]
+                self._html(
+                    200,
+                    pagina("Histórico", self._tela_historico(
+                        termo), usuario, csrf),
+                )
                 return
 
             if caminho == "/edocs":
@@ -706,6 +711,60 @@ def criar_handler(estado: Estado):
             {aviso(erro)}
             {ok(mensagem)}
             <p>Não existe limpeza automática. Os itens abaixo permanecem na fila até você confirmar a AR e clicar em <strong>Limpar fila</strong>.</p>
+            {tabela}
+            """
+
+        def _tela_historico(self, termo=""):
+            itens = listar_historico(estado.db_path, termo)
+            if itens:
+                linhas = ""
+                for item in itens:
+                    chaves = item.keys()
+                    data_saida = item["criado_em"] if "criado_em" in chaves else ""
+                    responsavel = (
+                        item["usuario_login"]
+                        if "usuario_login" in chaves and item["usuario_login"]
+                        else "-"
+                    )
+                    linhas += (
+                        "<tr>"
+                        f"<td>{_esc(item['referencia_ar'])}</td>"
+                        f"<td>{_esc(item['numero_serie'])}</td>"
+                        f"<td>{_esc(item['patrimonio'])}</td>"
+                        f"<td>{_esc(item['modelo'])}</td>"
+                        f"<td>{_esc(responsavel)}</td>"
+                        f"<td>{_esc(item['data_entrada_ref'])}</td>"
+                        f"<td>{_esc(data_saida)}</td>"
+                        "</tr>"
+                    )
+                tabela = f"""
+                <div class="tabela-responsiva">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Referência da AR</th>
+                      <th>Nº de Série</th>
+                      <th>Patrimônio</th>
+                      <th>Equipamento</th>
+                      <th>Usuário</th>
+                      <th>Data de Entrada</th>
+                      <th>Data da Saída</th>
+                    </tr>
+                  </thead>
+                  <tbody>{linhas}</tbody>
+                </table>
+                </div>
+                """
+            else:
+                tabela = "<p>Nenhuma saída de AR registrada ainda.</p>"
+
+            return f"""
+            <h1>Histórico de ARs</h1>
+            <form method="get" action="/historico" class="estreito">
+              <label for="q">Buscar por AR, série, patrimônio, equipamento ou usuário</label>
+              <input id="q" name="q" value="{_esc(termo)}" placeholder="Ex.: AR-2026-01">
+              <button type="submit">Buscar</button>
+            </form>
             {tabela}
             """
 

@@ -204,6 +204,58 @@ def limpar_fila_confirmada(db_path, usuario_id, referencia_ar, apenas_usuario=Tr
         return len(itens)
 
 
+def listar_historico(db_path, termo=""):
+    termo = str(termo or "").strip()
+    with transacao(db_path) as conexao:
+        if termo:
+            like = f"%{termo}%"
+            return conexao.execute(
+                """
+                SELECT
+                    m.id,
+                    m.referencia_ar,
+                    m.tipo,
+                    m.data_entrada_ref,
+                    m.criado_em,
+                    e.numero_serie,
+                    e.patrimonio,
+                    e.modelo,
+                    u.nome AS usuario_nome,
+                    u.login AS usuario_login
+                FROM movimentacoes m
+                JOIN equipamentos e ON e.id = m.equipamento_id
+                LEFT JOIN usuarios u ON u.id = m.usuario_id
+                WHERE m.referencia_ar LIKE ?
+                   OR e.numero_serie LIKE ?
+                   OR e.patrimonio LIKE ?
+                   OR e.modelo LIKE ?
+                   OR u.login LIKE ?
+                ORDER BY m.id DESC
+                """,
+                (like, like, like, like, like),
+            ).fetchall()
+
+        return conexao.execute(
+            """
+            SELECT
+                m.id,
+                m.referencia_ar,
+                m.tipo,
+                m.data_entrada_ref,
+                m.criado_em,
+                e.numero_serie,
+                e.patrimonio,
+                e.modelo,
+                u.nome AS usuario_nome,
+                u.login AS usuario_login
+            FROM movimentacoes m
+            JOIN equipamentos e ON e.id = m.equipamento_id
+            LEFT JOIN usuarios u ON u.id = m.usuario_id
+            ORDER BY m.id DESC
+            """
+        ).fetchall()
+
+
 def criar_usuario(db_path, nome, login, senha, perfil="operador"):
     nome = (nome or "").strip()
     login = (login or "").strip().lower()
