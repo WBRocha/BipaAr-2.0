@@ -77,11 +77,22 @@ def buscar_equipamentos(db_path, termo=""):
         ).fetchall()
 
 
-def listar_fila(db_path):
+def listar_fila(db_path, usuario_id=None):
     with transacao(db_path) as conexao:
+        if usuario_id is not None:
+            return conexao.execute(
+                """
+                SELECT e.*, f.adicionado_por
+                FROM fila_ar f
+                JOIN equipamentos e ON e.id = f.equipamento_id
+                WHERE f.adicionado_por = ?
+                ORDER BY f.id ASC
+                """,
+                (usuario_id,),
+            ).fetchall()
         return conexao.execute(
             """
-            SELECT e.*
+            SELECT e.*, f.adicionado_por
             FROM fila_ar f
             JOIN equipamentos e ON e.id = f.equipamento_id
             ORDER BY f.id ASC
@@ -115,35 +126,54 @@ def adicionar_na_fila(db_path, equipamento_id, usuario_id):
         )
 
 
-def limpar_fila_confirmada(db_path, usuario_id, referencia_ar):
+def limpar_fila_confirmada(db_path, usuario_id, referencia_ar, apenas_usuario=True):
     referencia_ar = str(referencia_ar or "").strip()
     if not referencia_ar:
-        raise ValueError("Informe a referência da AR concluída.")
+        raise ValueError("Informe a referência da AR.")
 
     with transacao(db_path) as conexao:
-        itens = conexao.execute(
-            """
-            SELECT f.equipamento_id, e.data_entrada
-            FROM fila_ar f
-            JOIN equipamentos e ON e.id = f.equipamento_id
-            """
-        ).fetchall()
+        if apenas_usuario:
+            itens = conexao.execute(
+                """
+                SELECT e.id, e.data_entrada
+                FROM fila_ar f
+                JOIN equipamentos e ON e.id = f.equipamento_id
+                WHERE f.adicionado_por = ?
+                """,
+                (usuario_id,),
+            ).fetchall()
+        else:
+            itens = conexao.execute(
+                """
+                SELECT e.id, e.data_entrada
+                FROM fila_ar f
+                JOIN equipamentos e ON e.id = f.equipamento_id
+                """
+            ).fetchall()
+
         for item in itens:
-            equip_id = item["equipamento_id"]
-            conexao.execute(
-                "UPDATE equipamentos SET status = 'SAIU' WHERE id = ?",
-                (equip_id,),
-            )
             conexao.execute(
                 """
                 INSERT INTO movimentacoes (
-                    equipamento_id, tipo, data_entrada_ref, referencia_ar, usuario_id
+                    equipamento_id, tipo, usuario_id, referencia_ar, data_entrada_ref
                 )
                 VALUES (?, 'SAIDA', ?, ?, ?)
                 """,
-                (equip_id, item["data_entrada"], referencia_ar, usuario_id),
+                (item["id"], usuario_id, referencia_ar, item["data_entrada"]),
             )
-        conexao.execute("DELETE FROM fila_ar")
+            conexao.execute(
+                "UPDATE equipamentos SET status = 'SAIU' WHERE id = ?",
+                (item["id"],),
+            )
+
+        if apenas_usuario:
+            conexao.execute(
+                "DELETE FROM fila_ar WHERE adicionado_por = ?",
+                (usuario_id,),
+            )
+        else:
+            conexao.execute("DELETE FROM fila_ar")
+
         return len(itens)
 
 

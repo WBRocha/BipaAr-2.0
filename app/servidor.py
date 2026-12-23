@@ -1,3 +1,4 @@
+import json
 import secrets
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -160,8 +161,37 @@ def criar_handler(estado: Estado):
                 return
 
             if caminho == "/fila" and self.command == "GET":
+                escopo = parametros.get("escopo", ["minha"])[-1]
                 self._html(200, pagina(
-                    "Fila da AR", self._tela_fila(csrf), usuario, csrf))
+                    "Fila da AR", self._tela_fila(csrf, usuario, escopo=escopo), usuario, csrf))
+                return
+
+            if caminho == "/api/fila" and self.command == "GET":
+                escopo = parametros.get("escopo", ["minha"])[-1]
+                alvo = None if escopo == "geral" else usuario["id"]
+                itens = listar_fila(estado.db_path, alvo)
+                dados = [
+                    {
+                        "id": item["id"],
+                        "numero_serie": item["numero_serie"],
+                        "patrimonio": item["patrimonio"],
+                        "modelo": item["modelo"],
+                        "situacao": item["situacao"] if "situacao" in item.keys() else "",
+                        "localizacao_atual": item["localizacao_atual"] if "localizacao_atual" in item.keys() else "",
+                        "origem": item["origem"] if "origem" in item.keys() else "",
+                        "data_entrada": item["data_entrada"],
+                    }
+                    for item in itens
+                ]
+                self._enviar(
+                    200,
+                    json.dumps(
+                        {"usuario": usuario["login"],
+                            "escopo": escopo, "itens": dados},
+                        ensure_ascii=False,
+                    ),
+                    "application/json; charset=utf-8",
+                )
                 return
 
             if caminho == "/fila/adicionar" and self.command == "POST":
@@ -600,8 +630,18 @@ def criar_handler(estado: Estado):
             {tabela}
             """
 
-        def _tela_fila(self, csrf, erro="", mensagem=""):
-            itens = listar_fila(estado.db_path)
+        def _tela_fila(self, csrf, usuario, erro="", mensagem="", escopo="minha"):
+            alvo = None if escopo == "geral" else usuario["id"]
+            itens = listar_fila(estado.db_path, alvo)
+            alternar = (
+                '<p><a href="/fila?escopo=minha">Ver só minha fila</a> | '
+                '<a href="/fila?escopo=geral">Ver fila geral</a></p>'
+            )
+            titulo = (
+                "Fila geral da AR"
+                if escopo == "geral"
+                else f"Minha fila da AR ({_esc(usuario['login'])})"
+            )
             if itens:
                 linhas = "".join(
                     "<tr>"
@@ -613,6 +653,7 @@ def criar_handler(estado: Estado):
                     f'<form method="post" action="/fila/remover">'
                     f'<input type="hidden" name="csrf" value="{csrf}">'
                     f'<input type="hidden" name="equipamento_id" value="{item["id"]}">'
+                    f'<input type="hidden" name="escopo" value="{_esc(escopo)}">'
                     f'<button type="submit">Remover</button>'
                     f'</form>'
                     f"</td>"
@@ -634,6 +675,7 @@ def criar_handler(estado: Estado):
                 </table>
                 <form method="post" action="/fila/limpar" class="estreito">
                   <input type="hidden" name="csrf" value="{csrf}">
+                  <input type="hidden" name="escopo" value="{_esc(escopo)}">
                   <label for="referencia_ar">Referência da AR concluída (e-Docs)</label>
                   <input id="referencia_ar" name="referencia_ar" placeholder="Ex.: AR-2026-01" required>
                   <button type="submit">Limpar fila</button>
@@ -647,7 +689,8 @@ def criar_handler(estado: Estado):
                 """
 
             return f"""
-            <h1>Fila da AR</h1>
+            <h1>{titulo}</h1>
+            {alternar}
             {aviso(REGRA_FILA)}
             {aviso(erro)}
             {ok(mensagem)}
@@ -681,12 +724,13 @@ def criar_handler(estado: Estado):
             )
 
         def _fila_remover(self, usuario, csrf, formulario):
+            escopo = formulario.get("escopo", "minha")
             bruto_id = formulario.get("equipamento_id", "").strip()
             if not bruto_id.isdigit():
                 self._html(
                     400,
                     pagina("Fila da AR", self._tela_fila(
-                        csrf, erro="Equipamento inválido."), usuario, csrf),
+                        csrf, usuario, erro="Equipamento inválido.", escopo=escopo), usuario, csrf),
                 )
                 return
             with transacao(estado.db_path) as conexao:
@@ -697,10 +741,11 @@ def criar_handler(estado: Estado):
             self._html(
                 200,
                 pagina("Fila da AR", self._tela_fila(
-                    csrf, mensagem="Equipamento removido da fila."), usuario, csrf),
+                    csrf, usuario, mensagem="Equipamento removido da fila.", escopo=escopo), usuario, csrf),
             )
 
         def _fila_limpar(self, usuario, csrf, formulario):
+            escopo = formulario.get("escopo", "minha")
             referencia = formulario.get("referencia_ar", "").strip()
             if not referencia:
                 self._html(
@@ -708,19 +753,25 @@ def criar_handler(estado: Estado):
                     pagina(
                         "Fila da AR",
                         self._tela_fila(
-                            csrf, erro="Informe a referência da AR antes de limpar a fila."),
+                            csrf,
+                            usuario,
+                            erro="Informe a referência da AR antes de limpar a fila.",
+                            escopo=escopo,
+                        ),
                         usuario,
                         csrf,
                     ),
                 )
                 return
+            apenas_usuario = escopo != "geral"
             removidos = limpar_fila_confirmada(
-                estado.db_path, usuario["id"], referencia)
+                estado.db_path, usuario["id"], referencia, apenas_usuario=apenas_usuario
+            )
             msg = f"Fila limpa manualmente. {removidos} equipamento(s) registrado(s) com saída na AR {referencia}."
             self._html(
                 200,
                 pagina("Fila da AR", self._tela_fila(
-                    csrf, mensagem=msg), usuario, csrf),
+                    csrf, usuario, mensagem=msg, escopo=escopo), usuario, csrf),
             )
 
         def _login(self, erro=""):
