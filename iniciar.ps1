@@ -1,2 +1,2 @@
 Set-Location $PSScriptRoot
-python -m app
+.\.venv\Scripts\python.exe -m app

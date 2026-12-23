@@ -1,4 +1,5 @@
 import secrets
+from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -6,9 +7,11 @@ from urllib.parse import parse_qs, urlparse
 from app.db import conferir_senha, garantir_admin, gerar_hash, iniciar_banco, transacao
 from app.paginas import aviso, ok, pagina
 from app.regras import REGRA_FILA
+from app.servicos import buscar_equipamentos, cadastrar_equipamento
 
 RAIZ = Path(__file__).resolve().parent.parent
-CSS = (Path(__file__).resolve().parent / "static" / "estilo.css").read_text(encoding="utf-8")
+CSS = (Path(__file__).resolve().parent / "static" /
+       "estilo.css").read_text(encoding="utf-8")
 
 
 class Estado:
@@ -57,7 +60,15 @@ def criar_handler(estado: Estado):
             return
 
         def _responder(self):
-            caminho = urlparse(self.path).path
+            analisado = urlparse(self.path)
+            caminho = analisado.path
+            parametros = parse_qs(analisado.query)
+
+            if caminho == "/favicon.ico" and self.command == "GET":
+                self.send_response(204)
+                self.end_headers()
+                return
+
             if caminho == "/static/estilo.css" and self.command == "GET":
                 self._enviar(200, CSS, "text/css; charset=utf-8")
                 return
@@ -69,7 +80,17 @@ def criar_handler(estado: Estado):
 
             if self.command == "POST" and caminho != "/login":
                 if not usuario or not secrets.compare_digest(formulario.get("csrf", ""), csrf):
-                    self._html(400, pagina("Pedido recusado", "<h1>Pedido recusado</h1><p>Atualize a página e tente de novo.</p>", usuario, csrf))
+                    print(
+                        f"[DEBUG CSRF] caminho={caminho} tem_usuario={bool(usuario)} token_ok={token in estado.sessoes}")
+                    self._html(
+                        400,
+                        pagina(
+                            "Pedido recusado",
+                            "<h1>Pedido recusado</h1><p>Atualize a página e tente de novo.</p>",
+                            usuario,
+                            csrf,
+                        ),
+                    )
                     return
 
             if caminho in ("/", "/login") and self.command == "GET":
@@ -98,28 +119,42 @@ def criar_handler(estado: Estado):
             if caminho == "/painel":
                 corpo = f"""
                 <h1>Painel</h1>
-                <p>O servidor desta versão já exige login. Consulta, cadastro e a planilha entram nas próximas etapas. A planilha original não é lida nem alterada aqui.</p>
+                <p>O servidor desta versão já exige login e grava equipamentos no banco local. A planilha original não é lida nem alterada aqui.</p>
                 <div class="grade">
+                  <a class="cartao" href="/cadastro"><h2>Cadastro</h2><p>Registre novos equipamentos com número de série, patrimônio e modelo.</p></a>
+                  <a class="cartao" href="/consulta"><h2>Consulta</h2><p>Busque equipamentos por série, patrimônio ou modelo.</p></a>
                   <a class="cartao" href="/fila"><h2>Fila da AR</h2><p>{REGRA_FILA}</p></a>
                   <a class="cartao" href="/edocs"><h2>e-Docs</h2><p>O preenchimento da AR vai rodar no navegador deste computador, depois da sua conferência.</p></a>
-                  <a class="cartao" href="/consulta"><h2>Consulta</h2><p>A busca de equipamentos começa depois da importação de teste.</p></a>
                 </div>
                 """
                 self._html(200, pagina("Painel", corpo, usuario, csrf))
                 return
 
-            if caminho in ("/consulta", "/cadastro", "/historico"):
-                etapa = {"/consulta": "3", "/cadastro": "3", "/historico": "6"}[caminho]
-                titulo = {"/consulta": "Consulta", "/cadastro": "Cadastro", "/historico": "Histórico"}[caminho]
-                corpo = f"<h1>{titulo}</h1><p>Esta tela entra na etapa {etapa}. Nenhum equipamento é consultado ou gravado por aqui ainda.</p>"
-                self._html(200, pagina(titulo, corpo, usuario, csrf))
+            if caminho == "/cadastro" and self.command == "GET":
+                self._html(200, pagina(
+                    "Cadastro", self._form_cadastro(csrf), usuario, csrf))
+                return
+
+            if caminho == "/cadastro" and self.command == "POST":
+                self._cadastrar(usuario, csrf, formulario)
+                return
+
+            if caminho == "/consulta" and self.command == "GET":
+                termo = parametros.get("q", [""])[-1]
+                self._html(200, pagina(
+                    "Consulta", self._tela_consulta(termo), usuario, csrf))
+                return
+
+            if caminho == "/historico":
+                corpo = "<h1>Histórico</h1><p>Esta tela entra na etapa 6. Nenhum relatório é exibido por aqui ainda.</p>"
+                self._html(200, pagina("Histórico", corpo, usuario, csrf))
                 return
 
             if caminho == "/fila":
                 corpo = f"""
                 <h1>Fila da AR</h1>
                 {aviso(REGRA_FILA)}
-                <p>Nesta etapa a fila ainda não guarda equipamentos. O botão abaixo é o único comando que, nas próximas etapas, poderá esvaziá-la. Não existe limpeza automática.</p>
+                <p>Nesta etapa a fila ainda não guarda equipamentos na tela. O botão abaixo é o único comando que, nas próximas etapas, poderá esvaziá-la. Não existe limpeza automática.</p>
                 <button type="button" disabled>Limpar fila</button>
                 <p class="nota">O botão fica inativo até a fila existir e você confirmar que a AR deu certo.</p>
                 """
@@ -141,7 +176,15 @@ def criar_handler(estado: Estado):
 
             if caminho == "/usuarios":
                 if usuario["perfil"] != "admin":
-                    self._html(403, pagina("Sem permissão", "<h1>Sem permissão</h1><p>Sua conta não pode abrir esta tela.</p>", usuario, csrf))
+                    self._html(
+                        403,
+                        pagina(
+                            "Sem permissão",
+                            "<h1>Sem permissão</h1><p>Sua conta não pode abrir esta tela.</p>",
+                            usuario,
+                            csrf,
+                        ),
+                    )
                     return
                 with transacao(estado.db_path) as conexao:
                     lista = conexao.execute(
@@ -168,25 +211,138 @@ def criar_handler(estado: Estado):
                 return
 
             if caminho == "/senha" and self.command == "GET":
-                self._html(200, pagina("Trocar senha", self._form_senha(), usuario, csrf))
+                self._html(200, pagina("Trocar senha",
+                           self._form_senha(), usuario, csrf))
                 return
 
             if caminho == "/senha" and self.command == "POST":
                 self._trocar_senha(usuario, csrf, formulario)
                 return
 
-            self._html(404, pagina("Não encontrado", "<h1>Não encontrado</h1><p>Esta página não existe.</p>", usuario, csrf))
+            self._html(
+                404,
+                pagina(
+                    "Não encontrado",
+                    "<h1>Não encontrado</h1><p>Esta página não existe.</p>",
+                    usuario,
+                    csrf,
+                ),
+            )
+
+        def _form_cadastro(self, csrf, erro="", mensagem="", valores=None):
+            valores = valores or {}
+            return f"""
+            <section class="cartao estreito">
+              <h1>Cadastro de Equipamento</h1>
+              {aviso(erro)}
+              {ok(mensagem)}
+              <form method="post" action="/cadastro">
+                <input type="hidden" name="csrf" value="{csrf}">
+                <label for="numero_serie">Número de série</label>
+                <input id="numero_serie" name="numero_serie" value="{_esc(valores.get('numero_serie', ''))}" required autofocus>
+                <label for="patrimonio">Patrimônio (opcional)</label>
+                <input id="patrimonio" name="patrimonio" value="{_esc(valores.get('patrimonio', ''))}">
+                <label for="modelo">Modelo</label>
+                <input id="modelo" name="modelo" value="{_esc(valores.get('modelo', ''))}" required>
+                <label for="marca">Marca (opcional)</label>
+                <input id="marca" name="marca" value="{_esc(valores.get('marca', ''))}">
+                <label for="observacoes">Observações (opcional)</label>
+                <input id="observacoes" name="observacoes" value="{_esc(valores.get('observacoes', ''))}">
+                <button type="submit">Cadastrar</button>
+              </form>
+            </section>
+            """
+
+        def _cadastrar(self, usuario, csrf, formulario):
+            try:
+                equip = cadastrar_equipamento(
+                    estado.db_path,
+                    formulario.get("numero_serie", ""),
+                    formulario.get("modelo", ""),
+                    usuario["id"],
+                    patrimonio=formulario.get("patrimonio", ""),
+                    marca=formulario.get("marca", ""),
+                    observacoes=formulario.get("observacoes", ""),
+                )
+            except ValueError as erro:
+                self._html(
+                    400,
+                    pagina(
+                        "Cadastro",
+                        self._form_cadastro(csrf, erro=str(
+                            erro), valores=formulario),
+                        usuario,
+                        csrf,
+                    ),
+                )
+                return
+
+            msg = f"Equipamento {equip['numero_serie']} cadastrado com sucesso."
+            self._html(
+                201,
+                pagina("Cadastro", self._form_cadastro(
+                    csrf, mensagem=msg), usuario, csrf),
+            )
+
+        def _tela_consulta(self, termo=""):
+            itens = buscar_equipamentos(estado.db_path, termo)
+            if itens:
+                linhas = "".join(
+                    "<tr>"
+                    f"<td>{_esc(item['numero_serie'])}</td>"
+                    f"<td>{_esc(item['patrimonio'])}</td>"
+                    f"<td>{_esc(item['modelo'])}</td>"
+                    f"<td>{_esc(item['marca'])}</td>"
+                    f"<td>{_esc(item['status'])}</td>"
+                    f"<td>{_esc(item['data_entrada'])}</td>"
+                    "</tr>"
+                    for item in itens
+                )
+                tabela = f"""
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Nº de Série</th>
+                      <th>Patrimônio</th>
+                      <th>Modelo</th>
+                      <th>Marca</th>
+                      <th>Status</th>
+                      <th>Data de Entrada</th>
+                    </tr>
+                  </thead>
+                  <tbody>{linhas}</tbody>
+                </table>
+                """
+            else:
+                tabela = "<p>Nenhum equipamento encontrado.</p>"
+
+            return f"""
+            <h1>Consulta de Equipamentos</h1>
+            <form method="get" action="/consulta" class="estreito">
+              <label for="q">Buscar por série, patrimônio ou modelo</label>
+              <input id="q" name="q" value="{_esc(termo)}" placeholder="Ex.: SN-100">
+              <button type="submit">Buscar</button>
+            </form>
+            {tabela}
+            """
 
         def _login(self, erro=""):
-            csrf = secrets.token_urlsafe(32)
-            token = secrets.token_urlsafe(32)
-            estado.sessoes[token] = {"usuario_id": None, "csrf": csrf}
+            token = self._cookies().get("bipaar", "")
+            sessao = estado.sessoes.get(token)
+            if not token or not sessao:
+                token = secrets.token_urlsafe(32)
+                csrf = secrets.token_urlsafe(32)
+                estado.sessoes[token] = {"usuario_id": None, "csrf": csrf}
+            else:
+                csrf = sessao.get("csrf") or secrets.token_urlsafe(32)
+                sessao["csrf"] = csrf
+
             corpo = f"""
             <section class="cartao estreito">
               <h1>BipaAR 2.0</h1>
               <p>Entre com o usuário deste computador central.</p>
               {aviso(erro)}
-              <form method="post">
+              <form method="post" action="/login">
                 <input type="hidden" name="csrf" value="{csrf}">
                 <label for="login">Login</label>
                 <input id="login" name="login" autocomplete="username" required>
@@ -196,14 +352,27 @@ def criar_handler(estado: Estado):
               </form>
             </section>
             """
-            self._html(200 if not erro else 401, pagina("Entrar", corpo), cookie=token)
+            self._html(200 if not erro else 401, pagina(
+                "Entrar", corpo), cookie=token)
             return
 
         def _entrar(self, formulario):
             token = self._cookies().get("bipaar", "")
             sessao = estado.sessoes.get(token)
-            if not sessao or not secrets.compare_digest(formulario.get("csrf", ""), sessao.get("csrf", "")):
-                self._html(400, pagina("Pedido recusado", "<h1>Pedido recusado</h1><p>Abra a tela de entrada de novo.</p>"))
+            csrf_enviado = formulario.get("csrf", "")
+            csrf_salvo = sessao.get("csrf", "") if sessao else ""
+            if not sessao or not secrets.compare_digest(csrf_enviado, csrf_salvo):
+                print(
+                    f"[DEBUG LOGIN] token_recebido={bool(token)} sessao_existe={bool(sessao)} "
+                    f"csrf_match={bool(sessao and csrf_enviado == csrf_salvo)}"
+                )
+                self._html(
+                    400,
+                    pagina(
+                        "Pedido recusado",
+                        "<h1>Pedido recusado</h1><p>Abra a tela de entrada de novo.</p><p><a href=\"/login\">Voltar para o login</a></p>",
+                    ),
+                )
                 return
             with transacao(estado.db_path) as conexao:
                 usuario = conexao.execute(
@@ -243,10 +412,28 @@ def criar_handler(estado: Estado):
         def _trocar_senha(self, usuario, csrf, formulario):
             nova = formulario.get("nova", "")
             if len(nova) < 8:
-                self._html(400, pagina("Trocar senha", self._form_senha("A nova senha precisa ter pelo menos 8 caracteres."), usuario, csrf))
+                self._html(
+                    400,
+                    pagina(
+                        "Trocar senha",
+                        self._form_senha(
+                            "A nova senha precisa ter pelo menos 8 caracteres."),
+                        usuario,
+                        csrf,
+                    ),
+                )
                 return
             if nova != formulario.get("repetir", ""):
-                self._html(400, pagina("Trocar senha", self._form_senha("A confirmação não confere com a nova senha."), usuario, csrf))
+                self._html(
+                    400,
+                    pagina(
+                        "Trocar senha",
+                        self._form_senha(
+                            "A confirmação não confere com a nova senha."),
+                        usuario,
+                        csrf,
+                    ),
+                )
                 return
             with transacao(estado.db_path) as conexao:
                 atual = conexao.execute(
@@ -254,13 +441,25 @@ def criar_handler(estado: Estado):
                     (usuario["id"],),
                 ).fetchone()
                 if not conferir_senha(formulario.get("atual", ""), atual["senha_hash"]):
-                    self._html(401, pagina("Trocar senha", self._form_senha("A senha atual está incorreta."), usuario, csrf))
+                    self._html(
+                        401,
+                        pagina(
+                            "Trocar senha",
+                            self._form_senha("A senha atual está incorreta."),
+                            usuario,
+                            csrf,
+                        ),
+                    )
                     return
                 conexao.execute(
                     "UPDATE usuarios SET senha_hash = ? WHERE id = ?",
                     (gerar_hash(nova), usuario["id"]),
                 )
-            self._html(200, pagina("Trocar senha", self._form_senha(mensagem="Senha alterada."), usuario, csrf))
+            self._html(
+                200,
+                pagina("Trocar senha", self._form_senha(
+                    mensagem="Senha alterada."), usuario, csrf),
+            )
 
         def _csrf_atual(self):
             token = self._cookies().get("bipaar", "")
@@ -285,7 +484,8 @@ def criar_handler(estado: Estado):
             self.send_response(302)
             self.send_header("Location", destino)
             if apagar_cookie:
-                self.send_header("Set-Cookie", "bipaar=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0")
+                self.send_header(
+                    "Set-Cookie", "bipaar=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0")
             self.end_headers()
 
         def _html(self, status, corpo, cookie=None):
@@ -298,7 +498,8 @@ def criar_handler(estado: Estado):
             self.send_header("Content-Length", str(len(conteudo)))
             self.send_header("X-Content-Type-Options", "nosniff")
             if cookie:
-                self.send_header("Set-Cookie", f"bipaar={cookie}; HttpOnly; SameSite=Lax; Path=/")
+                self.send_header(
+                    "Set-Cookie", f"bipaar={cookie}; HttpOnly; SameSite=Lax; Path=/")
             self.end_headers()
             self.wfile.write(conteudo)
 
@@ -306,8 +507,7 @@ def criar_handler(estado: Estado):
 
 
 def _esc(texto):
-    from html import escape
-    return escape(texto)
+    return escape(str(texto or ""))
 
 
 def servir(estado: Estado, host="0.0.0.0", porta=5000) -> ThreadingHTTPServer:
