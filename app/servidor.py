@@ -10,12 +10,15 @@ from app.regras import REGRA_FILA
 from app.servicos import (
     adicionar_na_fila,
     alternar_status_usuario,
+    atualizar_campos_extra_equipamento,
     buscar_equipamentos,
     cadastrar_equipamento,
     criar_usuario,
     limpar_fila_confirmada,
     listar_fila,
+    listar_opcoes_cadastro,
     redefinir_senha_usuario,
+    salvar_opcao_cadastro,
 )
 
 RAIZ = Path(__file__).resolve().parent.parent
@@ -90,7 +93,8 @@ def criar_handler(estado: Estado):
             if self.command == "POST" and caminho != "/login":
                 if not usuario or not secrets.compare_digest(formulario.get("csrf", ""), csrf):
                     print(
-                        f"[DEBUG CSRF] caminho={caminho} tem_usuario={bool(usuario)} token_ok={token in estado.sessoes}")
+                        f"[DEBUG CSRF] caminho={caminho} tem_usuario={bool(usuario)} token_ok={token in estado.sessoes}"
+                    )
                     self._html(
                         400,
                         pagina(
@@ -246,7 +250,7 @@ def criar_handler(estado: Estado):
                 status_txt = "sim" if item["ativo"] else "não"
                 botao_status = "Desativar" if item["ativo"] else "Reativar"
                 if item["id"] == usuario_logado["id"]:
-                    acao_status = "<span class=\"nota\">Você</span>"
+                    acao_status = '<span class="nota">Você</span>'
                 else:
                     acao_status = (
                         f'<form method="post" action="/usuarios/status">'
@@ -389,8 +393,69 @@ def criar_handler(estado: Estado):
                        mensagem="Senha redefinida."), usuario, csrf),
             )
 
+        def _select_opcoes(self, nome, opcoes, selecionado="", obrigatorio=False):
+            req = " required" if obrigatorio else ""
+            itens = ['<option value="">-- Selecione --</option>']
+            for opcao in opcoes:
+                sel = " selected" if opcao == selecionado else ""
+                itens.append(
+                    f'<option value="{_esc(opcao)}"{sel}>{_esc(opcao)}</option>'
+                )
+            return f'<select id="{nome}" name="{nome}"{req}>{"".join(itens)}</select>'
+
+        def _input_com_pesquisa(
+            self, nome, opcoes, selecionado="", obrigatorio=False, placeholder=""
+        ):
+            req = " required" if obrigatorio else ""
+            list_id = f"lista_{nome}"
+            itens = "".join(
+                f'<option value="{_esc(opcao)}"></option>' for opcao in opcoes
+            )
+            return (
+                f'<input id="{nome}" name="{nome}" list="{list_id}" '
+                f'value="{_esc(selecionado)}" placeholder="{_esc(placeholder)}" '
+                f'autocomplete="off"{req}>'
+                f'<datalist id="{list_id}">{itens}</datalist>'
+            )
+
         def _form_cadastro(self, csrf, erro="", mensagem="", valores=None):
             valores = valores or {}
+            equipamentos = listar_opcoes_cadastro(
+                estado.db_path, "equipamento")
+            situacoes = listar_opcoes_cadastro(estado.db_path, "situacao") or [
+                "EM ESTOQUE",
+                "EM USO",
+            ]
+            localizacoes = listar_opcoes_cadastro(
+                estado.db_path, "localizacao")
+            origens = listar_opcoes_cadastro(estado.db_path, "origem")
+
+            campo_equipamento = self._input_com_pesquisa(
+                "modelo",
+                equipamentos,
+                valores.get("modelo", ""),
+                obrigatorio=True,
+                placeholder="Digite para pesquisar ou criar novo...",
+            )
+            campo_situacao = self._select_opcoes(
+                "situacao",
+                situacoes,
+                valores.get("situacao", "EM ESTOQUE"),
+                obrigatorio=True,
+            )
+            campo_localizacao = self._input_com_pesquisa(
+                "localizacao_atual",
+                localizacoes,
+                valores.get("localizacao_atual", "GTI - Almoxarifado"),
+                placeholder="Digite para pesquisar ou criar nova...",
+            )
+            campo_origem = self._input_com_pesquisa(
+                "origem",
+                origens,
+                valores.get("origem", "GTI - Almoxarifado"),
+                placeholder="Digite para pesquisar ou criar nova...",
+            )
+
             return f"""
             <section class="cartao estreito">
               <h1>Cadastro de Equipamento</h1>
@@ -398,14 +463,18 @@ def criar_handler(estado: Estado):
               {ok(mensagem)}
               <form method="post" action="/cadastro">
                 <input type="hidden" name="csrf" value="{csrf}">
-                <label for="numero_serie">Número de série</label>
-                <input id="numero_serie" name="numero_serie" value="{_esc(valores.get('numero_serie', ''))}" required autofocus>
-                <label for="patrimonio">Patrimônio (opcional)</label>
+                <label for="patrimonio">Nº de Patrimônio (opcional)</label>
                 <input id="patrimonio" name="patrimonio" value="{_esc(valores.get('patrimonio', ''))}">
-                <label for="modelo">Modelo</label>
-                <input id="modelo" name="modelo" value="{_esc(valores.get('modelo', ''))}" required>
-                <label for="marca">Marca (opcional)</label>
-                <input id="marca" name="marca" value="{_esc(valores.get('marca', ''))}">
+                <label for="numero_serie">Nº de Série</label>
+                <input id="numero_serie" name="numero_serie" value="{_esc(valores.get('numero_serie', ''))}" required autofocus>
+                <label for="modelo">Equipamento (pesquise ou digite um novo)</label>
+                {campo_equipamento}
+                <label for="situacao">Situação</label>
+                {campo_situacao}
+                <label for="localizacao_atual">Localização Atual</label>
+                {campo_localizacao}
+                <label for="origem">Origem</label>
+                {campo_origem}
                 <label for="observacoes">Observações (opcional)</label>
                 <input id="observacoes" name="observacoes" value="{_esc(valores.get('observacoes', ''))}">
                 <button type="submit">Cadastrar</button>
@@ -414,16 +483,33 @@ def criar_handler(estado: Estado):
             """
 
         def _cadastrar(self, usuario, csrf, formulario):
+            modelo = formulario.get("modelo", "").strip()
+            situacao = formulario.get("situacao", "EM ESTOQUE").strip()
+            localizacao_atual = formulario.get("localizacao_atual", "").strip()
+            origem = formulario.get("origem", "").strip()
+
             try:
                 equip = cadastrar_equipamento(
                     estado.db_path,
                     formulario.get("numero_serie", ""),
-                    formulario.get("modelo", ""),
+                    modelo,
                     usuario["id"],
                     patrimonio=formulario.get("patrimonio", ""),
                     marca=formulario.get("marca", ""),
                     observacoes=formulario.get("observacoes", ""),
                 )
+                atualizar_campos_extra_equipamento(
+                    estado.db_path,
+                    equip["id"],
+                    situacao=situacao,
+                    localizacao_atual=localizacao_atual,
+                    origem=origem,
+                )
+                salvar_opcao_cadastro(estado.db_path, "equipamento", modelo)
+                salvar_opcao_cadastro(estado.db_path, "situacao", situacao)
+                salvar_opcao_cadastro(
+                    estado.db_path, "localizacao", localizacao_atual)
+                salvar_opcao_cadastro(estado.db_path, "origem", origem)
             except ValueError as erro:
                 self._html(
                     400,
@@ -670,7 +756,7 @@ def criar_handler(estado: Estado):
                     400,
                     pagina(
                         "Pedido recusado",
-                        "<h1>Pedido recusado</h1><p>Abra a tela de entrada de novo.</p><p><a href=\"/login\">Voltar para o login</a></p>",
+                        '<h1>Pedido recusado</h1><p>Abra a tela de entrada de novo.</p><p><a href="/login">Voltar para o login</a></p>',
                     ),
                 )
                 return

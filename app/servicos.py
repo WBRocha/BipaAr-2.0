@@ -1,188 +1,153 @@
-"""Camada de serviços: lógica de equipamentos, movimentações e fila da AR."""
+from datetime import datetime
 
-import sqlite3
-from pathlib import Path
+from app.db import gerar_hash, transacao
 
-from app.db import transacao
-from app.regras import normalizar_serie
+
+def normalizar_serie(valor: str) -> str:
+    return "".join(str(valor or "").upper().split())
 
 
 def cadastrar_equipamento(
-    db_path: Path,
-    numero_serie: str,
-    modelo: str,
-    usuario_id: int,
-    patrimonio: str = "",
-    marca: str = "",
-    observacoes: str = "",
-) -> dict:
-    """Cadastra um equipamento e registra a movimentação de ENTRADA."""
-    serie = normalizar_serie(numero_serie)
-    modelo_limpo = (modelo or "").strip()
-    if not serie:
+    db_path,
+    numero_serie,
+    modelo,
+    usuario_id,
+    patrimonio="",
+    marca="",
+    observacoes="",
+):
+    serie_norm = normalizar_serie(numero_serie)
+    modelo = str(modelo or "").strip()
+    patrimonio = str(patrimonio or "").strip()
+    marca = str(marca or "").strip()
+    observacoes = str(observacoes or "").strip()
+
+    if not serie_norm:
         raise ValueError("Número de série é obrigatório.")
-    if not modelo_limpo:
-        raise ValueError("Modelo é obrigatório.")
+    if not modelo:
+        raise ValueError("Modelo / Equipamento é obrigatório.")
+
+    agora = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     with transacao(db_path) as conexao:
-        try:
-            cursor = conexao.execute(
-                """
-                INSERT INTO equipamentos
-                    (numero_serie, patrimonio, modelo, marca, observacoes, criado_por)
-                VALUES (?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    serie,
-                    (patrimonio or "").strip(),
-                    modelo_limpo,
-                    (marca or "").strip(),
-                    (observacoes or "").strip(),
-                    usuario_id,
-                ),
-            )
-        except sqlite3.IntegrityError:
-            raise ValueError(f"Número de série '{serie}' já está cadastrado.")
-
-        equip_id = cursor.lastrowid
-        equip = conexao.execute(
-            "SELECT * FROM equipamentos WHERE id = ?",
-            (equip_id,),
+        existente = conexao.execute(
+            "SELECT id FROM equipamentos WHERE numero_serie = ?",
+            (serie_norm,),
         ).fetchone()
+        if existente:
+            raise ValueError(
+                f"Já existe um equipamento com o número de série '{serie_norm}'.")
 
-        conexao.execute(
+        cursor = conexao.execute(
             """
-            INSERT INTO movimentacoes
-                (equipamento_id, tipo, data_entrada_ref, observacao, usuario_id)
-            VALUES (?, 'ENTRADA', ?, ?, ?)
+            INSERT INTO equipamentos (
+                numero_serie, patrimonio, modelo, marca, observacoes,
+                status, data_entrada, criado_por
+            ) VALUES (?, ?, ?, ?, ?, 'EM_ESTOQUE', ?, ?)
             """,
-            (equip_id, equip["data_entrada"], "Cadastro inicial", usuario_id),
+            (serie_norm, patrimonio, modelo, marca, observacoes, agora, usuario_id),
         )
-        return dict(equip)
+        return {
+            "id": cursor.lastrowid,
+            "numero_serie": serie_norm,
+            "patrimonio": patrimonio,
+            "modelo": modelo,
+            "marca": marca,
+            "observacoes": observacoes,
+            "status": "EM_ESTOQUE",
+            "data_entrada": agora,
+        }
 
 
-def buscar_equipamentos(db_path: Path, termo: str = "", limite: int = 50) -> list[dict]:
-    """Busca equipamentos por número de série, patrimônio ou modelo."""
-    filtro = (termo or "").strip()
+def buscar_equipamentos(db_path, termo=""):
+    termo = str(termo or "").strip()
     with transacao(db_path) as conexao:
-        if not filtro:
-            linhas = conexao.execute(
+        if termo:
+            like = f"%{termo}%"
+            return conexao.execute(
                 """
                 SELECT * FROM equipamentos
-                ORDER BY atualizado_em DESC, id DESC
-                LIMIT ?
+                WHERE numero_serie LIKE ? OR patrimonio LIKE ? OR modelo LIKE ?
+                ORDER BY id DESC
                 """,
-                (limite,),
+                (like, like, like),
             ).fetchall()
-        else:
-            padrao = f"%{filtro.upper()}%"
-            linhas = conexao.execute(
-                """
-                SELECT * FROM equipamentos
-                WHERE UPPER(numero_serie) LIKE ?
-                   OR UPPER(patrimonio) LIKE ?
-                   OR UPPER(modelo) LIKE ?
-                ORDER BY atualizado_em DESC, id DESC
-                LIMIT ?
-                """,
-                (padrao, padrao, padrao, limite),
-            ).fetchall()
-        return [dict(linha) for linha in linhas]
+        return conexao.execute(
+            "SELECT * FROM equipamentos ORDER BY id DESC"
+        ).fetchall()
 
 
-def adicionar_na_fila(db_path: Path, equipamento_id: int, usuario_id: int) -> None:
-    """Coloca um equipamento em estoque na fila da AR."""
+def listar_fila(db_path):
+    with transacao(db_path) as conexao:
+        return conexao.execute(
+            """
+            SELECT e.*
+            FROM fila_ar f
+            JOIN equipamentos e ON e.id = f.equipamento_id
+            ORDER BY f.id ASC
+            """
+        ).fetchall()
+
+
+def adicionar_na_fila(db_path, equipamento_id, usuario_id):
     with transacao(db_path) as conexao:
         equip = conexao.execute(
-            "SELECT id, status, data_entrada FROM equipamentos WHERE id = ?",
+            "SELECT id, status FROM equipamentos WHERE id = ?",
             (equipamento_id,),
         ).fetchone()
-        if not equip:
+        if equip is None:
             raise ValueError("Equipamento não encontrado.")
-        if equip["status"] != "EM_ESTOQUE":
-            raise ValueError(
-                "Apenas equipamentos em estoque podem entrar na fila.")
+
+        ja_na_fila = conexao.execute(
+            "SELECT id FROM fila_ar WHERE equipamento_id = ?",
+            (equipamento_id,),
+        ).fetchone()
+        if ja_na_fila:
+            raise ValueError("Este equipamento já está na fila da AR.")
 
         conexao.execute(
             "INSERT INTO fila_ar (equipamento_id, adicionado_por) VALUES (?, ?)",
             (equipamento_id, usuario_id),
         )
         conexao.execute(
-            """
-            UPDATE equipamentos
-            SET status = 'NA_FILA', atualizado_em = datetime('now', 'localtime')
-            WHERE id = ?
-            """,
+            "UPDATE equipamentos SET status = 'NA_FILA' WHERE id = ?",
             (equipamento_id,),
         )
-        conexao.execute(
-            """
-            INSERT INTO movimentacoes
-                (equipamento_id, tipo, data_entrada_ref, observacao, usuario_id)
-            VALUES (?, 'FILA', ?, 'Adicionado à fila da AR', ?)
-            """,
-            (equipamento_id, equip["data_entrada"], usuario_id),
-        )
 
 
-def listar_fila(db_path: Path) -> list[dict]:
-    """Lista os equipamentos atualmente aguardando conferência na fila da AR."""
-    with transacao(db_path) as conexao:
-        linhas = conexao.execute(
-            """
-            SELECT e.id, e.numero_serie, e.patrimonio, e.modelo, e.marca,
-                   e.data_entrada, f.adicionado_em
-            FROM fila_ar f
-            JOIN equipamentos e ON e.id = f.equipamento_id
-            ORDER BY f.adicionado_em ASC, f.id ASC
-            """
-        ).fetchall()
-        return [dict(linha) for linha in linhas]
+def limpar_fila_confirmada(db_path, usuario_id, referencia_ar):
+    referencia_ar = str(referencia_ar or "").strip()
+    if not referencia_ar:
+        raise ValueError("Informe a referência da AR concluída.")
 
-
-def limpar_fila_confirmada(
-    db_path: Path,
-    usuario_id: int,
-    referencia_ar: str = "",
-) -> int:
-    """Move os itens da fila para SAIU preservando a data_entrada original."""
     with transacao(db_path) as conexao:
         itens = conexao.execute(
             """
-            SELECT e.id, e.data_entrada
+            SELECT f.equipamento_id, e.data_entrada
             FROM fila_ar f
             JOIN equipamentos e ON e.id = f.equipamento_id
             """
         ).fetchall()
-        if not itens:
-            return 0
-
-        ref = (referencia_ar or "").strip()
         for item in itens:
+            equip_id = item["equipamento_id"]
             conexao.execute(
-                """
-                UPDATE equipamentos
-                SET status = 'SAIU', atualizado_em = datetime('now', 'localtime')
-                WHERE id = ?
-                """,
-                (item["id"],),
+                "UPDATE equipamentos SET status = 'SAIU' WHERE id = ?",
+                (equip_id,),
             )
             conexao.execute(
                 """
-                INSERT INTO movimentacoes
-                    (equipamento_id, tipo, data_entrada_ref, referencia_ar, observacao, usuario_id)
-                VALUES (?, 'SAIDA', ?, ?, 'Saída confirmada ao limpar fila', ?)
+                INSERT INTO movimentacoes (
+                    equipamento_id, tipo, data_entrada_ref, referencia_ar, usuario_id
+                )
+                VALUES (?, 'SAIDA', ?, ?, ?)
                 """,
-                (item["id"], item["data_entrada"], ref, usuario_id),
+                (equip_id, item["data_entrada"], referencia_ar, usuario_id),
             )
-
         conexao.execute("DELETE FROM fila_ar")
         return len(itens)
 
 
 def criar_usuario(db_path, nome, login, senha, perfil="operador"):
-    from app.db import gerar_hash, transacao
-
     nome = (nome or "").strip()
     login = (login or "").strip().lower()
     perfil = (perfil or "operador").strip().lower()
@@ -215,8 +180,6 @@ def criar_usuario(db_path, nome, login, senha, perfil="operador"):
 
 
 def alternar_status_usuario(db_path, usuario_id, admin_logado_id):
-    from app.db import transacao
-
     if usuario_id == admin_logado_id:
         raise ValueError(
             "Você não pode desativar a própria conta enquanto está logado.")
@@ -236,8 +199,6 @@ def alternar_status_usuario(db_path, usuario_id, admin_logado_id):
 
 
 def redefinir_senha_usuario(db_path, usuario_id, nova_senha):
-    from app.db import gerar_hash, transacao
-
     if len(nova_senha or "") < 8:
         raise ValueError("A nova senha precisa ter pelo menos 8 caracteres.")
 
@@ -250,4 +211,55 @@ def redefinir_senha_usuario(db_path, usuario_id, nova_senha):
         conexao.execute(
             "UPDATE usuarios SET senha_hash = ? WHERE id = ?",
             (gerar_hash(nova_senha), usuario_id),
+        )
+
+
+def listar_opcoes_cadastro(db_path, categoria):
+    with transacao(db_path) as conexao:
+        existe = conexao.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='opcoes_cadastro'"
+        ).fetchone()
+        if not existe:
+            return []
+        linhas = conexao.execute(
+            "SELECT valor FROM opcoes_cadastro WHERE categoria = ? ORDER BY valor",
+            (categoria,),
+        ).fetchall()
+    return [linha["valor"] for linha in linhas]
+
+
+def atualizar_campos_extra_equipamento(
+    db_path, equipamento_id, situacao="", localizacao_atual="", origem=""
+):
+    with transacao(db_path) as conexao:
+        colunas = {
+            row["name"]
+            for row in conexao.execute("PRAGMA table_info(equipamentos)").fetchall()
+        }
+        if not {"situacao", "localizacao_atual", "origem"}.issubset(colunas):
+            return
+        conexao.execute(
+            """
+            UPDATE equipamentos
+            SET situacao = ?, localizacao_atual = ?, origem = ?
+            WHERE id = ?
+            """,
+            (situacao.strip(), localizacao_atual.strip(),
+             origem.strip(), equipamento_id),
+        )
+
+
+def salvar_opcao_cadastro(db_path, categoria, valor):
+    valor = str(valor or "").strip()
+    if not valor:
+        return
+    with transacao(db_path) as conexao:
+        existe = conexao.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='opcoes_cadastro'"
+        ).fetchone()
+        if not existe:
+            return
+        conexao.execute(
+            "INSERT OR IGNORE INTO opcoes_cadastro (categoria, valor) VALUES (?, ?)",
+            (categoria, valor),
         )
