@@ -9,10 +9,13 @@ from app.paginas import aviso, ok, pagina
 from app.regras import REGRA_FILA
 from app.servicos import (
     adicionar_na_fila,
+    alternar_status_usuario,
     buscar_equipamentos,
     cadastrar_equipamento,
+    criar_usuario,
     limpar_fila_confirmada,
     listar_fila,
+    redefinir_senha_usuario,
 )
 
 RAIZ = Path(__file__).resolve().parent.parent
@@ -187,7 +190,7 @@ def criar_handler(estado: Estado):
                 self._html(200, pagina("e-Docs", corpo, usuario, csrf))
                 return
 
-            if caminho == "/usuarios":
+            if caminho.startswith("/usuarios"):
                 if usuario["perfil"] != "admin":
                     self._html(
                         403,
@@ -199,29 +202,20 @@ def criar_handler(estado: Estado):
                         ),
                     )
                     return
-                with transacao(estado.db_path) as conexao:
-                    lista = conexao.execute(
-                        "SELECT nome, login, perfil, ativo FROM usuarios ORDER BY nome"
-                    ).fetchall()
-                linhas = "".join(
-                    "<tr><td>{nome}</td><td>{login}</td><td>{perfil}</td><td>{ativo}</td></tr>".format(
-                        nome=_esc(item["nome"]),
-                        login=_esc(item["login"]),
-                        perfil=_esc(item["perfil"]),
-                        ativo="sim" if item["ativo"] else "não",
-                    )
-                    for item in lista
-                )
-                corpo = f"""
-                <h1>Usuários</h1>
-                <p>O primeiro acesso é o administrador criado neste computador. Incluir outras pessoas fica para a etapa de permissões.</p>
-                <table>
-                  <thead><tr><th>Nome</th><th>Login</th><th>Perfil</th><th>Ativo</th></tr></thead>
-                  <tbody>{linhas}</tbody>
-                </table>
-                """
-                self._html(200, pagina("Usuários", corpo, usuario, csrf))
-                return
+
+                if caminho == "/usuarios" and self.command == "GET":
+                    self._html(200, pagina("Usuários", self._tela_usuarios(
+                        usuario, csrf), usuario, csrf))
+                    return
+                if caminho == "/usuarios/criar" and self.command == "POST":
+                    self._usuario_criar(usuario, csrf, formulario)
+                    return
+                if caminho == "/usuarios/status" and self.command == "POST":
+                    self._usuario_status(usuario, csrf, formulario)
+                    return
+                if caminho == "/usuarios/senha" and self.command == "POST":
+                    self._usuario_senha(usuario, csrf, formulario)
+                    return
 
             if caminho == "/senha" and self.command == "GET":
                 self._html(200, pagina("Trocar senha",
@@ -240,6 +234,159 @@ def criar_handler(estado: Estado):
                     usuario,
                     csrf,
                 ),
+            )
+
+        def _tela_usuarios(self, usuario_logado, csrf, erro="", mensagem=""):
+            with transacao(estado.db_path) as conexao:
+                lista = conexao.execute(
+                    "SELECT id, nome, login, perfil, ativo FROM usuarios ORDER BY nome"
+                ).fetchall()
+            linhas = ""
+            for item in lista:
+                status_txt = "sim" if item["ativo"] else "não"
+                botao_status = "Desativar" if item["ativo"] else "Reativar"
+                if item["id"] == usuario_logado["id"]:
+                    acao_status = "<span class=\"nota\">Você</span>"
+                else:
+                    acao_status = (
+                        f'<form method="post" action="/usuarios/status">'
+                        f'<input type="hidden" name="csrf" value="{csrf}">'
+                        f'<input type="hidden" name="usuario_id" value="{item["id"]}">'
+                        f'<button type="submit">{botao_status}</button>'
+                        f'</form>'
+                    )
+                acao_senha = (
+                    f'<form method="post" action="/usuarios/senha">'
+                    f'<input type="hidden" name="csrf" value="{csrf}">'
+                    f'<input type="hidden" name="usuario_id" value="{item["id"]}">'
+                    f'<input type="password" name="nova_senha" placeholder="Nova senha (8+)" minlength="8" required>'
+                    f'<button type="submit">Redefinir</button>'
+                    f'</form>'
+                )
+                linhas += (
+                    "<tr>"
+                    f"<td>{_esc(item['nome'])}</td>"
+                    f"<td>{_esc(item['login'])}</td>"
+                    f"<td>{_esc(item['perfil'])}</td>"
+                    f"<td>{status_txt}</td>"
+                    f"<td>{acao_status}</td>"
+                    f"<td>{acao_senha}</td>"
+                    "</tr>"
+                )
+
+            return f"""
+            <h1>Usuários</h1>
+            {aviso(erro)}
+            {ok(mensagem)}
+            <section class="cartao estreito">
+              <h2>Novo usuário</h2>
+              <form method="post" action="/usuarios/criar">
+                <input type="hidden" name="csrf" value="{csrf}">
+                <label for="nome">Nome</label>
+                <input id="nome" name="nome" required>
+                <label for="login_novo">Login</label>
+                <input id="login_novo" name="login" required>
+                <label for="senha_novo">Senha inicial (mínimo 8 caracteres)</label>
+                <input id="senha_novo" name="senha" type="password" minlength="8" required>
+                <label for="perfil">Perfil</label>
+                <select id="perfil" name="perfil">
+                  <option value="operador">operador</option>
+                  <option value="admin">admin</option>
+                </select>
+                <button type="submit">Criar usuário</button>
+              </form>
+            </section>
+            <table>
+              <thead>
+                <tr>
+                  <th>Nome</th>
+                  <th>Login</th>
+                  <th>Perfil</th>
+                  <th>Ativo</th>
+                  <th>Status</th>
+                  <th>Redefinir senha</th>
+                </tr>
+              </thead>
+              <tbody>{linhas}</tbody>
+            </table>
+            """
+
+        def _usuario_criar(self, usuario, csrf, formulario):
+            try:
+                novo = criar_usuario(
+                    estado.db_path,
+                    formulario.get("nome", ""),
+                    formulario.get("login", ""),
+                    formulario.get("senha", ""),
+                    formulario.get("perfil", "operador"),
+                )
+            except ValueError as erro:
+                self._html(
+                    400,
+                    pagina("Usuários", self._tela_usuarios(
+                        usuario, csrf, erro=str(erro)), usuario, csrf),
+                )
+                return
+            self._html(
+                201,
+                pagina(
+                    "Usuários",
+                    self._tela_usuarios(
+                        usuario, csrf, mensagem=f"Usuário '{novo['login']}' criado."),
+                    usuario,
+                    csrf,
+                ),
+            )
+
+        def _usuario_status(self, usuario, csrf, formulario):
+            bruto_id = formulario.get("usuario_id", "").strip()
+            if not bruto_id.isdigit():
+                self._html(
+                    400,
+                    pagina("Usuários", self._tela_usuarios(
+                        usuario, csrf, erro="Usuário inválido."), usuario, csrf),
+                )
+                return
+            try:
+                novo_status = alternar_status_usuario(
+                    estado.db_path, int(bruto_id), usuario["id"])
+            except ValueError as erro:
+                self._html(
+                    400,
+                    pagina("Usuários", self._tela_usuarios(
+                        usuario, csrf, erro=str(erro)), usuario, csrf),
+                )
+                return
+            msg = "Usuário reativado." if novo_status else "Usuário desativado."
+            self._html(
+                200,
+                pagina("Usuários", self._tela_usuarios(
+                    usuario, csrf, mensagem=msg), usuario, csrf),
+            )
+
+        def _usuario_senha(self, usuario, csrf, formulario):
+            bruto_id = formulario.get("usuario_id", "").strip()
+            if not bruto_id.isdigit():
+                self._html(
+                    400,
+                    pagina("Usuários", self._tela_usuarios(
+                        usuario, csrf, erro="Usuário inválido."), usuario, csrf),
+                )
+                return
+            try:
+                redefinir_senha_usuario(estado.db_path, int(
+                    bruto_id), formulario.get("nova_senha", ""))
+            except ValueError as erro:
+                self._html(
+                    400,
+                    pagina("Usuários", self._tela_usuarios(
+                        usuario, csrf, erro=str(erro)), usuario, csrf),
+                )
+                return
+            self._html(
+                200,
+                pagina("Usuários", self._tela_usuarios(usuario, csrf,
+                       mensagem="Senha redefinida."), usuario, csrf),
             )
 
         def _form_cadastro(self, csrf, erro="", mensagem="", valores=None):

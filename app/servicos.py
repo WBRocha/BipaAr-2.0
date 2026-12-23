@@ -100,7 +100,8 @@ def adicionar_na_fila(db_path: Path, equipamento_id: int, usuario_id: int) -> No
         if not equip:
             raise ValueError("Equipamento não encontrado.")
         if equip["status"] != "EM_ESTOQUE":
-            raise ValueError("Apenas equipamentos em estoque podem entrar na fila.")
+            raise ValueError(
+                "Apenas equipamentos em estoque podem entrar na fila.")
 
         conexao.execute(
             "INSERT INTO fila_ar (equipamento_id, adicionado_por) VALUES (?, ?)",
@@ -177,3 +178,76 @@ def limpar_fila_confirmada(
 
         conexao.execute("DELETE FROM fila_ar")
         return len(itens)
+
+
+def criar_usuario(db_path, nome, login, senha, perfil="operador"):
+    from app.db import gerar_hash, transacao
+
+    nome = (nome or "").strip()
+    login = (login or "").strip().lower()
+    perfil = (perfil or "operador").strip().lower()
+
+    if not nome or not login:
+        raise ValueError("Nome e login são obrigatórios.")
+    if len(senha or "") < 8:
+        raise ValueError(
+            "A senha inicial precisa ter pelo menos 8 caracteres.")
+    if perfil not in ("admin", "operador"):
+        raise ValueError("Perfil inválido. Use 'admin' ou 'operador'.")
+
+    with transacao(db_path) as conexao:
+        existente = conexao.execute(
+            "SELECT id FROM usuarios WHERE login = ?", (login,)
+        ).fetchone()
+        if existente:
+            raise ValueError(f"Já existe um usuário com o login '{login}'.")
+        cursor = conexao.execute(
+            "INSERT INTO usuarios (nome, login, senha_hash, perfil, ativo) VALUES (?, ?, ?, ?, 1)",
+            (nome, login, gerar_hash(senha), perfil),
+        )
+        return {
+            "id": cursor.lastrowid,
+            "nome": nome,
+            "login": login,
+            "perfil": perfil,
+            "ativo": 1,
+        }
+
+
+def alternar_status_usuario(db_path, usuario_id, admin_logado_id):
+    from app.db import transacao
+
+    if usuario_id == admin_logado_id:
+        raise ValueError(
+            "Você não pode desativar a própria conta enquanto está logado.")
+
+    with transacao(db_path) as conexao:
+        alvo = conexao.execute(
+            "SELECT id, ativo FROM usuarios WHERE id = ?", (usuario_id,)
+        ).fetchone()
+        if alvo is None:
+            raise ValueError("Usuário não encontrado.")
+        novo_status = 0 if alvo["ativo"] else 1
+        conexao.execute(
+            "UPDATE usuarios SET ativo = ? WHERE id = ?", (
+                novo_status, usuario_id)
+        )
+        return novo_status
+
+
+def redefinir_senha_usuario(db_path, usuario_id, nova_senha):
+    from app.db import gerar_hash, transacao
+
+    if len(nova_senha or "") < 8:
+        raise ValueError("A nova senha precisa ter pelo menos 8 caracteres.")
+
+    with transacao(db_path) as conexao:
+        alvo = conexao.execute(
+            "SELECT id FROM usuarios WHERE id = ?", (usuario_id,)
+        ).fetchone()
+        if alvo is None:
+            raise ValueError("Usuário não encontrado.")
+        conexao.execute(
+            "UPDATE usuarios SET senha_hash = ? WHERE id = ?",
+            (gerar_hash(nova_senha), usuario_id),
+        )
