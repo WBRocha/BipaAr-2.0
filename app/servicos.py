@@ -126,6 +126,33 @@ def adicionar_na_fila(db_path, equipamento_id, usuario_id):
         )
 
 
+def remover_da_fila(db_path, equipamento_id, usuario_id, is_admin=False):
+    with transacao(db_path) as conexao:
+        if is_admin:
+            cursor = conexao.execute(
+                "DELETE FROM fila_ar WHERE equipamento_id = ?",
+                (equipamento_id,),
+            )
+        else:
+            cursor = conexao.execute(
+                """
+                DELETE FROM fila_ar
+                WHERE equipamento_id = ? AND adicionado_por = ?
+                """,
+                (equipamento_id, usuario_id),
+            )
+
+        if cursor.rowcount == 0:
+            raise PermissionError(
+                "Item não encontrado na sua fila ou sem permissão para remover."
+            )
+
+        conexao.execute(
+            "UPDATE equipamentos SET status = 'EM_ESTOQUE' WHERE id = ?",
+            (equipamento_id,),
+        )
+
+
 def limpar_fila_confirmada(db_path, usuario_id, referencia_ar, apenas_usuario=True):
     referencia_ar = str(referencia_ar or "").strip()
     if not referencia_ar:

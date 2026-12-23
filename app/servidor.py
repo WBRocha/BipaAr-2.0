@@ -19,6 +19,7 @@ from app.servicos import (
     listar_fila,
     listar_opcoes_cadastro,
     redefinir_senha_usuario,
+    remover_da_fila,
     salvar_opcao_cadastro,
 )
 
@@ -167,7 +168,12 @@ def criar_handler(estado: Estado):
                 return
 
             if caminho == "/api/fila" and self.command == "GET":
-                escopo = parametros.get("escopo", ["minha"])[-1]
+                escopo_pedido = parametros.get("escopo", ["minha"])[-1]
+                escopo = (
+                    "geral"
+                    if escopo_pedido == "geral" and usuario["perfil"] == "admin"
+                    else "minha"
+                )
                 alvo = None if escopo == "geral" else usuario["id"]
                 itens = listar_fila(estado.db_path, alvo)
                 dados = [
@@ -631,12 +637,17 @@ def criar_handler(estado: Estado):
             """
 
         def _tela_fila(self, csrf, usuario, erro="", mensagem="", escopo="minha"):
+            is_admin = usuario["perfil"] == "admin"
+            escopo = "geral" if (escopo == "geral" and is_admin) else "minha"
             alvo = None if escopo == "geral" else usuario["id"]
             itens = listar_fila(estado.db_path, alvo)
-            alternar = (
-                '<p><a href="/fila?escopo=minha">Ver só minha fila</a> | '
-                '<a href="/fila?escopo=geral">Ver fila geral</a></p>'
-            )
+            if is_admin:
+                alternar = (
+                    '<p><a href="/fila?escopo=minha">Ver só minha fila</a> | '
+                    '<a href="/fila?escopo=geral">Ver fila geral</a></p>'
+                )
+            else:
+                alternar = ""
             titulo = (
                 "Fila geral da AR"
                 if escopo == "geral"
@@ -724,7 +735,9 @@ def criar_handler(estado: Estado):
             )
 
         def _fila_remover(self, usuario, csrf, formulario):
+            is_admin = usuario["perfil"] == "admin"
             escopo = formulario.get("escopo", "minha")
+            escopo = "geral" if (escopo == "geral" and is_admin) else "minha"
             bruto_id = formulario.get("equipamento_id", "").strip()
             if not bruto_id.isdigit():
                 self._html(
@@ -733,11 +746,17 @@ def criar_handler(estado: Estado):
                         csrf, usuario, erro="Equipamento inválido.", escopo=escopo), usuario, csrf),
                 )
                 return
-            with transacao(estado.db_path) as conexao:
-                conexao.execute(
-                    "DELETE FROM fila_ar WHERE equipamento_id = ?",
-                    (int(bruto_id),),
+            try:
+                remover_da_fila(
+                    estado.db_path, int(bruto_id), usuario["id"], is_admin=is_admin
                 )
+            except PermissionError as erro:
+                self._html(
+                    403,
+                    pagina("Fila da AR", self._tela_fila(
+                        csrf, usuario, erro=str(erro), escopo=escopo), usuario, csrf),
+                )
+                return
             self._html(
                 200,
                 pagina("Fila da AR", self._tela_fila(
@@ -745,7 +764,9 @@ def criar_handler(estado: Estado):
             )
 
         def _fila_limpar(self, usuario, csrf, formulario):
+            is_admin = usuario["perfil"] == "admin"
             escopo = formulario.get("escopo", "minha")
+            escopo = "geral" if (escopo == "geral" and is_admin) else "minha"
             referencia = formulario.get("referencia_ar", "").strip()
             if not referencia:
                 self._html(
