@@ -1,0 +1,111 @@
+:root {
+  color-scheme: light;
+  --fundo: #f4f6f8;
+  --cartao: #ffffff;
+  --texto: #1c2430;
+  --suave: #5c6b7a;
+  --linha: #d7dee6;
+  --azul: #1d4e89;
+  --aviso: #8a3b12;
+  --ok: #0f6b45;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font-family: "Segoe UI", sans-serif;
+  background: var(--fundo);
+  color: var(--texto);
+  line-height: 1.45;
+}
+
+.topo, nav, main { padding: 16px; }
+
+.topo {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  background: var(--azul);
+  color: white;
+}
+
+.marca { color: white; font-weight: 700; text-decoration: none; font-size: 1.15rem; }
+.topo span { display: block; color: #d6e4f5; font-size: 0.85rem; }
+
+nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  background: white;
+  border-bottom: 1px solid var(--linha);
+  padding-top: 10px;
+  padding-bottom: 10px;
+}
+
+nav a {
+  color: var(--azul);
+  text-decoration: none;
+  border: 1px solid var(--linha);
+  border-radius: 999px;
+  padding: 6px 12px;
+}
+
+main { max-width: 980px; margin: 0 auto; }
+
+h1 { margin: 0 0 8px; font-size: 1.6rem; }
+h2 { margin: 0 0 6px; font-size: 1.05rem; }
+
+.grade {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.cartao {
+  display: block;
+  background: var(--cartao);
+  border: 1px solid var(--linha);
+  border-radius: 12px;
+  padding: 16px;
+  color: inherit;
+  text-decoration: none;
+}
+
+.estreito { max-width: 420px; margin: 24px auto; }
+
+label { display: block; margin-top: 12px; font-size: 0.92rem; }
+
+input {
+  width: 100%;
+  margin-top: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--linha);
+  border-radius: 8px;
+  font: inherit;
+}
+
+button {
+  margin-top: 16px;
+  background: var(--azul);
+  color: white;
+  border: 0;
+  border-radius: 8px;
+  padding: 10px 14px;
+  font: inherit;
+  cursor: pointer;
+}
+
+button.secundario { margin-top: 0; background: transparent; border: 1px solid white; }
+button:disabled { background: #9aabba; cursor: not-allowed; }
+
+.aviso { color: var(--aviso); }
+.ok { color: var(--ok); }
+.nota { color: var(--suave); font-size: 0.92rem; }
+
+table { width: 100%; border-collapse: collapse; background: white; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--linha); }
+
+ol { padding-left: 20px; }

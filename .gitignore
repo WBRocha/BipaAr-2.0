@@ -14,6 +14,10 @@ fila_ar_temp.json
 *.tmp
 *.bak
 
+# === BANCO E DADOS LOCAIS DA VERSÃO 2.0 ===
+data/
+*.db
+
 # === CREDENCIAIS, SESSÕES E VARIÁVEIS DE AMBIENTE ===
 .env
 .env.*

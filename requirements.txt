@@ -1,0 +1,2 @@
+# A etapa 1 usa apenas a biblioteca padrão do Python.
+# Não há pacote externo para instalar.
