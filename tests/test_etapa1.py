@@ -17,11 +17,13 @@ class Etapa1(unittest.TestCase):
         self.pasta = tempfile.TemporaryDirectory()
         self.estado = preparar(Path(self.pasta.name))
         self.servidor = servir(self.estado, host="127.0.0.1", porta=0)
-        self.thread = threading.Thread(target=self.servidor.serve_forever, daemon=True)
+        self.thread = threading.Thread(
+            target=self.servidor.serve_forever, daemon=True)
         self.thread.start()
         porta = self.servidor.server_address[1]
         self.cookies = CookieJar()
-        self.cliente = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.cookies))
+        self.cliente = urllib.request.build_opener(
+            urllib.request.HTTPCookieProcessor(self.cookies))
         self.base = f"http://127.0.0.1:{porta}"
 
     def tearDown(self):
@@ -34,7 +36,8 @@ class Etapa1(unittest.TestCase):
         if dados is None:
             pedido = urllib.request.Request(url)
         else:
-            pedido = urllib.request.Request(url, data=urlencode(dados).encode("utf-8"))
+            pedido = urllib.request.Request(
+                url, data=urlencode(dados).encode("utf-8"))
         try:
             with self.cliente.open(pedido) as resposta:
                 return resposta.status, resposta.read().decode("utf-8"), resposta.geturl()
@@ -53,7 +56,8 @@ class Etapa1(unittest.TestCase):
         _, html, _ = self.abrir("/login")
         return self.abrir(
             "/login",
-            {"csrf": self.csrf(html), "login": login, "senha": senha or self.estado.senha_inicial},
+            {"csrf": self.csrf(html), "login": login,
+             "senha": senha or self.estado.senha_inicial},
         )
 
     def test_tela_inicial_pede_login(self):
@@ -90,7 +94,7 @@ class Etapa1(unittest.TestCase):
         self.entrar()
         _, html, _ = self.abrir("/fila")
         status, _, _ = self.abrir("/fila/limpar", {"csrf": self.csrf(html)})
-        self.assertEqual(status, 404)
+        self.assertEqual(status, 400)
 
     def test_usuario_comum_nao_ve_usuarios(self):
         with transacao(self.estado.db_path) as conexao:

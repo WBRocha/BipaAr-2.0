@@ -7,7 +7,13 @@ from urllib.parse import parse_qs, urlparse
 from app.db import conferir_senha, garantir_admin, gerar_hash, iniciar_banco, transacao
 from app.paginas import aviso, ok, pagina
 from app.regras import REGRA_FILA
-from app.servicos import buscar_equipamentos, cadastrar_equipamento
+from app.servicos import (
+    adicionar_na_fila,
+    buscar_equipamentos,
+    cadastrar_equipamento,
+    limpar_fila_confirmada,
+    listar_fila,
+)
 
 RAIZ = Path(__file__).resolve().parent.parent
 CSS = (Path(__file__).resolve().parent / "static" /
@@ -117,13 +123,14 @@ def criar_handler(estado: Estado):
                 return
 
             if caminho == "/painel":
+                fila_qtd = len(listar_fila(estado.db_path))
                 corpo = f"""
                 <h1>Painel</h1>
                 <p>O servidor desta versão já exige login e grava equipamentos no banco local. A planilha original não é lida nem alterada aqui.</p>
                 <div class="grade">
                   <a class="cartao" href="/cadastro"><h2>Cadastro</h2><p>Registre novos equipamentos com número de série, patrimônio e modelo.</p></a>
-                  <a class="cartao" href="/consulta"><h2>Consulta</h2><p>Busque equipamentos por série, patrimônio ou modelo.</p></a>
-                  <a class="cartao" href="/fila"><h2>Fila da AR</h2><p>{REGRA_FILA}</p></a>
+                  <a class="cartao" href="/consulta"><h2>Consulta</h2><p>Busque equipamentos e envie para a fila da AR.</p></a>
+                  <a class="cartao" href="/fila"><h2>Fila da AR ({fila_qtd})</h2><p>{REGRA_FILA}</p></a>
                   <a class="cartao" href="/edocs"><h2>e-Docs</h2><p>O preenchimento da AR vai rodar no navegador deste computador, depois da sua conferência.</p></a>
                 </div>
                 """
@@ -142,23 +149,29 @@ def criar_handler(estado: Estado):
             if caminho == "/consulta" and self.command == "GET":
                 termo = parametros.get("q", [""])[-1]
                 self._html(200, pagina(
-                    "Consulta", self._tela_consulta(termo), usuario, csrf))
+                    "Consulta", self._tela_consulta(csrf, termo), usuario, csrf))
+                return
+
+            if caminho == "/fila" and self.command == "GET":
+                self._html(200, pagina(
+                    "Fila da AR", self._tela_fila(csrf), usuario, csrf))
+                return
+
+            if caminho == "/fila/adicionar" and self.command == "POST":
+                self._fila_adicionar(usuario, csrf, formulario)
+                return
+
+            if caminho == "/fila/remover" and self.command == "POST":
+                self._fila_remover(usuario, csrf, formulario)
+                return
+
+            if caminho == "/fila/limpar" and self.command == "POST":
+                self._fila_limpar(usuario, csrf, formulario)
                 return
 
             if caminho == "/historico":
                 corpo = "<h1>Histórico</h1><p>Esta tela entra na etapa 6. Nenhum relatório é exibido por aqui ainda.</p>"
                 self._html(200, pagina("Histórico", corpo, usuario, csrf))
-                return
-
-            if caminho == "/fila":
-                corpo = f"""
-                <h1>Fila da AR</h1>
-                {aviso(REGRA_FILA)}
-                <p>Nesta etapa a fila ainda não guarda equipamentos na tela. O botão abaixo é o único comando que, nas próximas etapas, poderá esvaziá-la. Não existe limpeza automática.</p>
-                <button type="button" disabled>Limpar fila</button>
-                <p class="nota">O botão fica inativo até a fila existir e você confirmar que a AR deu certo.</p>
-                """
-                self._html(200, pagina("Fila", corpo, usuario, csrf))
                 return
 
             if caminho == "/edocs":
@@ -284,20 +297,34 @@ def criar_handler(estado: Estado):
                     csrf, mensagem=msg), usuario, csrf),
             )
 
-        def _tela_consulta(self, termo=""):
+        def _tela_consulta(self, csrf, termo="", erro="", mensagem=""):
             itens = buscar_equipamentos(estado.db_path, termo)
+            na_fila = {item["id"] for item in listar_fila(estado.db_path)}
             if itens:
-                linhas = "".join(
-                    "<tr>"
-                    f"<td>{_esc(item['numero_serie'])}</td>"
-                    f"<td>{_esc(item['patrimonio'])}</td>"
-                    f"<td>{_esc(item['modelo'])}</td>"
-                    f"<td>{_esc(item['marca'])}</td>"
-                    f"<td>{_esc(item['status'])}</td>"
-                    f"<td>{_esc(item['data_entrada'])}</td>"
-                    "</tr>"
-                    for item in itens
-                )
+                linhas = ""
+                for item in itens:
+                    if item["id"] in na_fila:
+                        acao = "<span>Na fila</span>"
+                    else:
+                        acao = (
+                            f'<form method="post" action="/fila/adicionar">'
+                            f'<input type="hidden" name="csrf" value="{csrf}">'
+                            f'<input type="hidden" name="equipamento_id" value="{item["id"]}">'
+                            f'<input type="hidden" name="q" value="{_esc(termo)}">'
+                            f'<button type="submit">Adicionar à fila</button>'
+                            f'</form>'
+                        )
+                    linhas += (
+                        "<tr>"
+                        f"<td>{_esc(item['numero_serie'])}</td>"
+                        f"<td>{_esc(item['patrimonio'])}</td>"
+                        f"<td>{_esc(item['modelo'])}</td>"
+                        f"<td>{_esc(item['marca'])}</td>"
+                        f"<td>{_esc(item['status'])}</td>"
+                        f"<td>{_esc(item['data_entrada'])}</td>"
+                        f"<td>{acao}</td>"
+                        "</tr>"
+                    )
                 tabela = f"""
                 <table>
                   <thead>
@@ -308,6 +335,7 @@ def criar_handler(estado: Estado):
                       <th>Marca</th>
                       <th>Status</th>
                       <th>Data de Entrada</th>
+                      <th>Fila</th>
                     </tr>
                   </thead>
                   <tbody>{linhas}</tbody>
@@ -318,6 +346,8 @@ def criar_handler(estado: Estado):
 
             return f"""
             <h1>Consulta de Equipamentos</h1>
+            {aviso(erro)}
+            {ok(mensagem)}
             <form method="get" action="/consulta" class="estreito">
               <label for="q">Buscar por série, patrimônio ou modelo</label>
               <input id="q" name="q" value="{_esc(termo)}" placeholder="Ex.: SN-100">
@@ -325,6 +355,129 @@ def criar_handler(estado: Estado):
             </form>
             {tabela}
             """
+
+        def _tela_fila(self, csrf, erro="", mensagem=""):
+            itens = listar_fila(estado.db_path)
+            if itens:
+                linhas = "".join(
+                    "<tr>"
+                    f"<td>{_esc(item['numero_serie'])}</td>"
+                    f"<td>{_esc(item['patrimonio'])}</td>"
+                    f"<td>{_esc(item['modelo'])}</td>"
+                    f"<td>{_esc(item['data_entrada'])}</td>"
+                    f"<td>"
+                    f'<form method="post" action="/fila/remover">'
+                    f'<input type="hidden" name="csrf" value="{csrf}">'
+                    f'<input type="hidden" name="equipamento_id" value="{item["id"]}">'
+                    f'<button type="submit">Remover</button>'
+                    f'</form>'
+                    f"</td>"
+                    "</tr>"
+                    for item in itens
+                )
+                tabela = f"""
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Nº de Série</th>
+                      <th>Patrimônio</th>
+                      <th>Modelo</th>
+                      <th>Data de Entrada</th>
+                      <th>Ação</th>
+                    </tr>
+                  </thead>
+                  <tbody>{linhas}</tbody>
+                </table>
+                <form method="post" action="/fila/limpar" class="estreito">
+                  <input type="hidden" name="csrf" value="{csrf}">
+                  <label for="referencia_ar">Referência da AR concluída (e-Docs)</label>
+                  <input id="referencia_ar" name="referencia_ar" placeholder="Ex.: AR-2026-01" required>
+                  <button type="submit">Limpar fila</button>
+                </form>
+                """
+            else:
+                tabela = """
+                <p>A fila está vazia. Adicione equipamentos pela tela de <a href="/consulta">Consulta</a>.</p>
+                <button type="button" disabled>Limpar fila</button>
+                <p class="nota">O botão fica inativo enquanto a fila estiver vazia ou até você confirmar que a AR deu certo.</p>
+                """
+
+            return f"""
+            <h1>Fila da AR</h1>
+            {aviso(REGRA_FILA)}
+            {aviso(erro)}
+            {ok(mensagem)}
+            <p>Não existe limpeza automática. Os itens abaixo permanecem na fila até você confirmar a AR e clicar em <strong>Limpar fila</strong>.</p>
+            {tabela}
+            """
+
+        def _fila_adicionar(self, usuario, csrf, formulario):
+            termo = formulario.get("q", "")
+            bruto_id = formulario.get("equipamento_id", "").strip()
+            if not bruto_id.isdigit():
+                self._html(
+                    400,
+                    pagina("Consulta", self._tela_consulta(csrf, termo,
+                           erro="Equipamento inválido."), usuario, csrf),
+                )
+                return
+            try:
+                adicionar_na_fila(estado.db_path, int(bruto_id), usuario["id"])
+            except ValueError as erro:
+                self._html(
+                    400,
+                    pagina("Consulta", self._tela_consulta(
+                        csrf, termo, erro=str(erro)), usuario, csrf),
+                )
+                return
+            self._html(
+                200,
+                pagina("Consulta", self._tela_consulta(
+                    csrf, termo, mensagem="Equipamento adicionado à fila."), usuario, csrf),
+            )
+
+        def _fila_remover(self, usuario, csrf, formulario):
+            bruto_id = formulario.get("equipamento_id", "").strip()
+            if not bruto_id.isdigit():
+                self._html(
+                    400,
+                    pagina("Fila da AR", self._tela_fila(
+                        csrf, erro="Equipamento inválido."), usuario, csrf),
+                )
+                return
+            with transacao(estado.db_path) as conexao:
+                conexao.execute(
+                    "DELETE FROM fila_ar WHERE equipamento_id = ?",
+                    (int(bruto_id),),
+                )
+            self._html(
+                200,
+                pagina("Fila da AR", self._tela_fila(
+                    csrf, mensagem="Equipamento removido da fila."), usuario, csrf),
+            )
+
+        def _fila_limpar(self, usuario, csrf, formulario):
+            referencia = formulario.get("referencia_ar", "").strip()
+            if not referencia:
+                self._html(
+                    400,
+                    pagina(
+                        "Fila da AR",
+                        self._tela_fila(
+                            csrf, erro="Informe a referência da AR antes de limpar a fila."),
+                        usuario,
+                        csrf,
+                    ),
+                )
+                return
+            removidos = limpar_fila_confirmada(
+                estado.db_path, usuario["id"], referencia)
+            msg = f"Fila limpa manualmente. {removidos} equipamento(s) registrado(s) com saída na AR {referencia}."
+            self._html(
+                200,
+                pagina("Fila da AR", self._tela_fila(
+                    csrf, mensagem=msg), usuario, csrf),
+            )
 
         def _login(self, erro=""):
             token = self._cookies().get("bipaar", "")
