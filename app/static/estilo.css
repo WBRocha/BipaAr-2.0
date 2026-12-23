@@ -109,3 +109,41 @@ table { width: 100%; border-collapse: collapse; background: white; }
 th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--linha); }
 
 ol { padding-left: 20px; }
+
+
+/* Garante que o topo e a página nunca ultrapassem a largura do ecrã */
+body {
+  overflow-x: hidden;
+}
+
+main {
+  max-width: 100%;
+  width: 98%;
+  margin: 0 auto;
+  padding: 0 10px;
+  box-sizing: border-box;
+}
+
+.tabela-responsiva {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.tabela-responsiva table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+
+.tabela-responsiva th,
+.tabela-responsiva td {
+  white-space: normal;
+  word-break: break-word;
+  padding: 6px 8px;
+}
+
+.tabela-responsiva button {
+  white-space: nowrap;
+  padding: 6px 10px;
+  font-size: 0.85rem;
+}

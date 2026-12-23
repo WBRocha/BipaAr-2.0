@@ -536,6 +536,11 @@ def criar_handler(estado: Estado):
             if itens:
                 linhas = ""
                 for item in itens:
+                    chaves = item.keys()
+                    situacao = item["situacao"] if "situacao" in chaves else ""
+                    localizacao = item["localizacao_atual"] if "localizacao_atual" in chaves else ""
+                    origem = item["origem"] if "origem" in chaves else ""
+
                     if item["id"] in na_fila:
                         acao = "<span>Na fila</span>"
                     else:
@@ -552,20 +557,25 @@ def criar_handler(estado: Estado):
                         f"<td>{_esc(item['numero_serie'])}</td>"
                         f"<td>{_esc(item['patrimonio'])}</td>"
                         f"<td>{_esc(item['modelo'])}</td>"
-                        f"<td>{_esc(item['marca'])}</td>"
+                        f"<td>{_esc(situacao)}</td>"
+                        f"<td>{_esc(localizacao)}</td>"
+                        f"<td>{_esc(origem)}</td>"
                         f"<td>{_esc(item['status'])}</td>"
                         f"<td>{_esc(item['data_entrada'])}</td>"
                         f"<td>{acao}</td>"
                         "</tr>"
                     )
                 tabela = f"""
+                <div class="tabela-responsiva">
                 <table>
                   <thead>
                     <tr>
                       <th>Nº de Série</th>
                       <th>Patrimônio</th>
-                      <th>Modelo</th>
-                      <th>Marca</th>
+                      <th>Equipamento</th>
+                      <th>Situação</th>
+                      <th>Localização Atual</th>
+                      <th>Origem</th>
                       <th>Status</th>
                       <th>Data de Entrada</th>
                       <th>Fila</th>
@@ -573,6 +583,7 @@ def criar_handler(estado: Estado):
                   </thead>
                   <tbody>{linhas}</tbody>
                 </table>
+                </div>
                 """
             else:
                 tabela = "<p>Nenhum equipamento encontrado.</p>"
@@ -582,7 +593,7 @@ def criar_handler(estado: Estado):
             {aviso(erro)}
             {ok(mensagem)}
             <form method="get" action="/consulta" class="estreito">
-              <label for="q">Buscar por série, patrimônio ou modelo</label>
+              <label for="q">Buscar por série, patrimônio, equipamento, localização ou origem</label>
               <input id="q" name="q" value="{_esc(termo)}" placeholder="Ex.: SN-100">
               <button type="submit">Buscar</button>
             </form>
