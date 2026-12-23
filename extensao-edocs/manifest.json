@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "BipaAR 2.0 - e-Docs",
+  "version": "1.1.0",
+  "description": "Lê a fila do BipaAR 2.0 e preenche a tabela da AR no e-Docs.",
+  "permissions": ["activeTab", "scripting"],
+  "host_permissions": ["http://*/*"],
+  "action": {
+    "default_popup": "popup.html"
+  }
+}
