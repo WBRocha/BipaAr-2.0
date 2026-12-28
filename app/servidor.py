@@ -3,7 +3,7 @@ import secrets
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 from app.db import conferir_senha, garantir_admin, gerar_hash, iniciar_banco, transacao
 from app.paginas import aviso, ok, pagina
@@ -12,21 +12,27 @@ from app.servicos import (
     adicionar_na_fila,
     alternar_status_usuario,
     atualizar_campos_extra_equipamento,
+    buscar_equipamento_por_id,
     buscar_equipamentos,
     cadastrar_equipamento,
     criar_usuario,
+    editar_equipamento,
+    excluir_usuario,
+    exportar_historico_csv,
     limpar_fila_confirmada,
     listar_fila,
     listar_historico,
     listar_opcoes_cadastro,
+    obter_duplicados,
     redefinir_senha_usuario,
     remover_da_fila,
     salvar_opcao_cadastro,
 )
 
 RAIZ = Path(__file__).resolve().parent.parent
-CSS = (Path(__file__).resolve().parent / "static" /
-       "estilo.css").read_text(encoding="utf-8")
+CSS = (Path(__file__).resolve().parent / "static" / "estilo.css").read_text(
+    encoding="utf-8"
+)
 
 
 class Estado:
@@ -94,10 +100,9 @@ def criar_handler(estado: Estado):
             formulario = self._formulario() if self.command == "POST" else {}
 
             if self.command == "POST" and caminho != "/login":
-                if not usuario or not secrets.compare_digest(formulario.get("csrf", ""), csrf):
-                    print(
-                        f"[DEBUG CSRF] caminho={caminho} tem_usuario={bool(usuario)} token_ok={token in estado.sessoes}"
-                    )
+                if not usuario or not secrets.compare_digest(
+                    formulario.get("csrf", ""), csrf
+                ):
                     self._html(
                         400,
                         pagina(
@@ -139,7 +144,7 @@ def criar_handler(estado: Estado):
                 <p>O servidor desta versão já exige login e grava equipamentos no banco local. A planilha original não é lida nem alterada aqui.</p>
                 <div class="grade">
                   <a class="cartao" href="/cadastro"><h2>Cadastro</h2><p>Registre novos equipamentos com número de série, patrimônio e modelo.</p></a>
-                  <a class="cartao" href="/consulta"><h2>Consulta</h2><p>Busque equipamentos e envie para a fila da AR.</p></a>
+                  <a class="cartao" href="/consulta"><h2>Consulta</h2><p>Busque, edite equipamentos e envie para a fila da AR.</p></a>
                   <a class="cartao" href="/fila"><h2>Fila da AR ({fila_qtd})</h2><p>{REGRA_FILA}</p></a>
                   <a class="cartao" href="/edocs"><h2>e-Docs</h2><p>O preenchimento da AR vai rodar no navegador deste computador, depois da sua conferência.</p></a>
                 </div>
@@ -148,8 +153,11 @@ def criar_handler(estado: Estado):
                 return
 
             if caminho == "/cadastro" and self.command == "GET":
-                self._html(200, pagina(
-                    "Cadastro", self._form_cadastro(csrf), usuario, csrf))
+                self._html(
+                    200,
+                    pagina("Cadastro", self._form_cadastro(
+                        csrf), usuario, csrf),
+                )
                 return
 
             if caminho == "/cadastro" and self.command == "POST":
@@ -158,14 +166,59 @@ def criar_handler(estado: Estado):
 
             if caminho == "/consulta" and self.command == "GET":
                 termo = parametros.get("q", [""])[-1]
-                self._html(200, pagina(
-                    "Consulta", self._tela_consulta(csrf, termo), usuario, csrf))
+                self._html(
+                    200,
+                    pagina("Consulta", self._tela_consulta(
+                        csrf, termo), usuario, csrf),
+                )
+                return
+
+            if caminho == "/equipamentos/editar" and self.command == "GET":
+                bruto_id = parametros.get("id", [""])[-1].strip()
+                if not bruto_id.isdigit():
+                    self._redirecionar("/consulta")
+                    return
+                equip = buscar_equipamento_por_id(
+                    estado.db_path, int(bruto_id))
+                if not equip:
+                    self._html(
+                        404,
+                        pagina(
+                            "Não encontrado",
+                            "<h1>Equipamento não encontrado</h1>",
+                            usuario,
+                            csrf,
+                        ),
+                    )
+                    return
+                self._html(
+                    200,
+                    pagina(
+                        "Editar Equipamento",
+                        self._form_editar_equipamento(csrf, equip),
+                        usuario,
+                        csrf,
+                    ),
+                )
+                return
+
+            if caminho == "/equipamentos/editar" and self.command == "POST":
+                self._editar_equipamento(usuario, csrf, formulario)
                 return
 
             if caminho == "/fila" and self.command == "GET":
                 escopo = parametros.get("escopo", ["minha"])[-1]
-                self._html(200, pagina(
-                    "Fila da AR", self._tela_fila(csrf, usuario, escopo=escopo), usuario, csrf))
+                termo = parametros.get("q", [""])[-1]
+                self._html(
+                    200,
+                    pagina(
+                        "Fila da AR",
+                        self._tela_fila(
+                            csrf, usuario, escopo=escopo, termo=termo),
+                        usuario,
+                        csrf,
+                    ),
+                )
                 return
 
             if caminho == "/api/fila" and self.command == "GET":
@@ -222,6 +275,23 @@ def criar_handler(estado: Estado):
                 )
                 return
 
+            if caminho == "/historico/exportar" and self.command == "GET":
+                termo = parametros.get("q", [""])[-1]
+                conteudo_csv = exportar_historico_csv(estado.db_path, termo).encode(
+                    "utf-8"
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", "text/csv; charset=utf-8")
+                self.send_header(
+                    "Content-Disposition",
+                    'attachment; filename="historico_ars.csv"',
+                )
+                self.send_header("Content-Length", str(len(conteudo_csv)))
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                self.wfile.write(conteudo_csv)
+                return
+
             if caminho == "/edocs":
                 corpo = f"""
                 <h1>e-Docs</h1>
@@ -249,8 +319,15 @@ def criar_handler(estado: Estado):
                     return
 
                 if caminho == "/usuarios" and self.command == "GET":
-                    self._html(200, pagina("Usuários", self._tela_usuarios(
-                        usuario, csrf), usuario, csrf))
+                    self._html(
+                        200,
+                        pagina(
+                            "Usuários",
+                            self._tela_usuarios(usuario, csrf),
+                            usuario,
+                            csrf,
+                        ),
+                    )
                     return
                 if caminho == "/usuarios/criar" and self.command == "POST":
                     self._usuario_criar(usuario, csrf, formulario)
@@ -261,10 +338,15 @@ def criar_handler(estado: Estado):
                 if caminho == "/usuarios/senha" and self.command == "POST":
                     self._usuario_senha(usuario, csrf, formulario)
                     return
+                if caminho == "/usuarios/excluir" and self.command == "POST":
+                    self._usuario_excluir(usuario, csrf, formulario)
+                    return
 
             if caminho == "/senha" and self.command == "GET":
-                self._html(200, pagina("Trocar senha",
-                           self._form_senha(), usuario, csrf))
+                self._html(
+                    200,
+                    pagina("Trocar senha", self._form_senha(), usuario, csrf),
+                )
                 return
 
             if caminho == "/senha" and self.command == "POST":
@@ -292,12 +374,21 @@ def criar_handler(estado: Estado):
                 botao_status = "Desativar" if item["ativo"] else "Reativar"
                 if item["id"] == usuario_logado["id"]:
                     acao_status = '<span class="nota">Você</span>'
+                    acao_excluir = '<span class="nota">-</span>'
                 else:
                     acao_status = (
                         f'<form method="post" action="/usuarios/status">'
                         f'<input type="hidden" name="csrf" value="{csrf}">'
                         f'<input type="hidden" name="usuario_id" value="{item["id"]}">'
                         f'<button type="submit">{botao_status}</button>'
+                        f'</form>'
+                    )
+                    acao_excluir = (
+                        f'<form method="post" action="/usuarios/excluir" '
+                        f'onsubmit="return confirm(\'Tem certeza que deseja excluir este usuário?\');">'
+                        f'<input type="hidden" name="csrf" value="{csrf}">'
+                        f'<input type="hidden" name="usuario_id" value="{item["id"]}">'
+                        f'<button type="submit" style="background:#b91c1c;color:#fff;">Excluir</button>'
                         f'</form>'
                     )
                 acao_senha = (
@@ -316,6 +407,7 @@ def criar_handler(estado: Estado):
                     f"<td>{status_txt}</td>"
                     f"<td>{acao_status}</td>"
                     f"<td>{acao_senha}</td>"
+                    f"<td>{acao_excluir}</td>"
                     "</tr>"
                 )
 
@@ -350,6 +442,7 @@ def criar_handler(estado: Estado):
                   <th>Ativo</th>
                   <th>Status</th>
                   <th>Redefinir senha</th>
+                  <th>Excluir</th>
                 </tr>
               </thead>
               <tbody>{linhas}</tbody>
@@ -368,8 +461,12 @@ def criar_handler(estado: Estado):
             except ValueError as erro:
                 self._html(
                     400,
-                    pagina("Usuários", self._tela_usuarios(
-                        usuario, csrf, erro=str(erro)), usuario, csrf),
+                    pagina(
+                        "Usuários",
+                        self._tela_usuarios(usuario, csrf, erro=str(erro)),
+                        usuario,
+                        csrf,
+                    ),
                 )
                 return
             self._html(
@@ -377,7 +474,8 @@ def criar_handler(estado: Estado):
                 pagina(
                     "Usuários",
                     self._tela_usuarios(
-                        usuario, csrf, mensagem=f"Usuário '{novo['login']}' criado."),
+                        usuario, csrf, mensagem=f"Usuário '{novo['login']}' criado."
+                    ),
                     usuario,
                     csrf,
                 ),
@@ -388,25 +486,39 @@ def criar_handler(estado: Estado):
             if not bruto_id.isdigit():
                 self._html(
                     400,
-                    pagina("Usuários", self._tela_usuarios(
-                        usuario, csrf, erro="Usuário inválido."), usuario, csrf),
+                    pagina(
+                        "Usuários",
+                        self._tela_usuarios(
+                            usuario, csrf, erro="Usuário inválido."),
+                        usuario,
+                        csrf,
+                    ),
                 )
                 return
             try:
                 novo_status = alternar_status_usuario(
-                    estado.db_path, int(bruto_id), usuario["id"])
+                    estado.db_path, int(bruto_id), usuario["id"]
+                )
             except ValueError as erro:
                 self._html(
                     400,
-                    pagina("Usuários", self._tela_usuarios(
-                        usuario, csrf, erro=str(erro)), usuario, csrf),
+                    pagina(
+                        "Usuários",
+                        self._tela_usuarios(usuario, csrf, erro=str(erro)),
+                        usuario,
+                        csrf,
+                    ),
                 )
                 return
             msg = "Usuário reativado." if novo_status else "Usuário desativado."
             self._html(
                 200,
-                pagina("Usuários", self._tela_usuarios(
-                    usuario, csrf, mensagem=msg), usuario, csrf),
+                pagina(
+                    "Usuários",
+                    self._tela_usuarios(usuario, csrf, mensagem=msg),
+                    usuario,
+                    csrf,
+                ),
             )
 
         def _usuario_senha(self, usuario, csrf, formulario):
@@ -414,24 +526,84 @@ def criar_handler(estado: Estado):
             if not bruto_id.isdigit():
                 self._html(
                     400,
-                    pagina("Usuários", self._tela_usuarios(
-                        usuario, csrf, erro="Usuário inválido."), usuario, csrf),
+                    pagina(
+                        "Usuários",
+                        self._tela_usuarios(
+                            usuario, csrf, erro="Usuário inválido."),
+                        usuario,
+                        csrf,
+                    ),
                 )
                 return
             try:
-                redefinir_senha_usuario(estado.db_path, int(
-                    bruto_id), formulario.get("nova_senha", ""))
+                redefinir_senha_usuario(
+                    estado.db_path, int(bruto_id), formulario.get(
+                        "nova_senha", "")
+                )
             except ValueError as erro:
                 self._html(
                     400,
-                    pagina("Usuários", self._tela_usuarios(
-                        usuario, csrf, erro=str(erro)), usuario, csrf),
+                    pagina(
+                        "Usuários",
+                        self._tela_usuarios(usuario, csrf, erro=str(erro)),
+                        usuario,
+                        csrf,
+                    ),
                 )
                 return
             self._html(
                 200,
-                pagina("Usuários", self._tela_usuarios(usuario, csrf,
-                       mensagem="Senha redefinida."), usuario, csrf),
+                pagina(
+                    "Usuários",
+                    self._tela_usuarios(
+                        usuario, csrf, mensagem="Senha redefinida."
+                    ),
+                    usuario,
+                    csrf,
+                ),
+            )
+
+        def _usuario_excluir(self, usuario, csrf, formulario):
+            bruto_id = formulario.get("usuario_id", "").strip()
+            if not bruto_id.isdigit():
+                self._html(
+                    400,
+                    pagina(
+                        "Usuários",
+                        self._tela_usuarios(
+                            usuario, csrf, erro="Usuário inválido."),
+                        usuario,
+                        csrf,
+                    ),
+                )
+                return
+            try:
+                login_removido = excluir_usuario(
+                    estado.db_path, int(bruto_id), usuario["id"]
+                )
+            except ValueError as erro:
+                self._html(
+                    400,
+                    pagina(
+                        "Usuários",
+                        self._tela_usuarios(usuario, csrf, erro=str(erro)),
+                        usuario,
+                        csrf,
+                    ),
+                )
+                return
+            self._html(
+                200,
+                pagina(
+                    "Usuários",
+                    self._tela_usuarios(
+                        usuario,
+                        csrf,
+                        mensagem=f"Usuário '{login_removido}' excluído com sucesso.",
+                    ),
+                    usuario,
+                    csrf,
+                ),
             )
 
         def _select_opcoes(self, nome, opcoes, selecionado="", obrigatorio=False):
@@ -523,6 +695,78 @@ def criar_handler(estado: Estado):
             </section>
             """
 
+        def _form_editar_equipamento(self, csrf, equip, erro="", mensagem=""):
+            chaves = equip.keys() if hasattr(equip, "keys") else equip
+
+            def _val(campo, padrao=""):
+                if isinstance(equip, dict):
+                    return equip.get(campo, padrao) or ""
+                return equip[campo] if campo in chaves and equip[campo] is not None else padrao
+
+            equipamentos = listar_opcoes_cadastro(
+                estado.db_path, "equipamento")
+            situacoes = listar_opcoes_cadastro(estado.db_path, "situacao") or [
+                "EM ESTOQUE",
+                "EM USO",
+            ]
+            localizacoes = listar_opcoes_cadastro(
+                estado.db_path, "localizacao")
+            origens = listar_opcoes_cadastro(estado.db_path, "origem")
+
+            campo_equipamento = self._input_com_pesquisa(
+                "modelo",
+                equipamentos,
+                _val("modelo"),
+                obrigatorio=True,
+                placeholder="Digite para pesquisar ou criar novo...",
+            )
+            campo_situacao = self._select_opcoes(
+                "situacao",
+                situacoes,
+                _val("situacao", "EM ESTOQUE"),
+                obrigatorio=True,
+            )
+            campo_localizacao = self._input_com_pesquisa(
+                "localizacao_atual",
+                localizacoes,
+                _val("localizacao_atual"),
+                placeholder="Digite para pesquisar ou criar nova...",
+            )
+            campo_origem = self._input_com_pesquisa(
+                "origem",
+                origens,
+                _val("origem"),
+                placeholder="Digite para pesquisar ou criar nova...",
+            )
+
+            return f"""
+            <section class="cartao estreito">
+              <h1>Editar Equipamento</h1>
+              {aviso(erro)}
+              {ok(mensagem)}
+              <form method="post" action="/equipamentos/editar">
+                <input type="hidden" name="csrf" value="{csrf}">
+                <input type="hidden" name="equipamento_id" value="{_esc(_val('id'))}">
+                <label for="patrimonio">Nº de Patrimônio (opcional)</label>
+                <input id="patrimonio" name="patrimonio" value="{_esc(_val('patrimonio'))}">
+                <label for="numero_serie">Nº de Série</label>
+                <input id="numero_serie" name="numero_serie" value="{_esc(_val('numero_serie'))}" required>
+                <label for="modelo">Equipamento</label>
+                {campo_equipamento}
+                <label for="situacao">Situação</label>
+                {campo_situacao}
+                <label for="localizacao_atual">Localização Atual</label>
+                {campo_localizacao}
+                <label for="origem">Origem</label>
+                {campo_origem}
+                <label for="observacoes">Observações (opcional)</label>
+                <input id="observacoes" name="observacoes" value="{_esc(_val('observacoes'))}">
+                <button type="submit">Salvar alterações</button>
+                <p><a href="/consulta">Voltar para Consulta</a></p>
+              </form>
+            </section>
+            """
+
         def _cadastrar(self, usuario, csrf, formulario):
             modelo = formulario.get("modelo", "").strip()
             situacao = formulario.get("situacao", "EM ESTOQUE").strip()
@@ -549,7 +793,8 @@ def criar_handler(estado: Estado):
                 salvar_opcao_cadastro(estado.db_path, "equipamento", modelo)
                 salvar_opcao_cadastro(estado.db_path, "situacao", situacao)
                 salvar_opcao_cadastro(
-                    estado.db_path, "localizacao", localizacao_atual)
+                    estado.db_path, "localizacao", localizacao_atual
+                )
                 salvar_opcao_cadastro(estado.db_path, "origem", origem)
             except ValueError as erro:
                 self._html(
@@ -567,13 +812,76 @@ def criar_handler(estado: Estado):
             msg = f"Equipamento {equip['numero_serie']} cadastrado com sucesso."
             self._html(
                 201,
-                pagina("Cadastro", self._form_cadastro(
-                    csrf, mensagem=msg), usuario, csrf),
+                pagina(
+                    "Cadastro", self._form_cadastro(
+                        csrf, mensagem=msg), usuario, csrf
+                ),
+            )
+
+        def _editar_equipamento(self, usuario, csrf, formulario):
+            bruto_id = formulario.get("equipamento_id", "").strip()
+            if not bruto_id.isdigit():
+                self._redirecionar("/consulta")
+                return
+            equip_id = int(bruto_id)
+            modelo = formulario.get("modelo", "").strip()
+            situacao = formulario.get("situacao", "EM ESTOQUE").strip()
+            localizacao_atual = formulario.get("localizacao_atual", "").strip()
+            origem = formulario.get("origem", "").strip()
+
+            try:
+                editar_equipamento(
+                    estado.db_path,
+                    equip_id,
+                    formulario.get("numero_serie", ""),
+                    modelo,
+                    patrimonio=formulario.get("patrimonio", ""),
+                    marca=formulario.get("marca", ""),
+                    observacoes=formulario.get("observacoes", ""),
+                    situacao=situacao,
+                    localizacao_atual=localizacao_atual,
+                    origem=origem,
+                )
+                salvar_opcao_cadastro(estado.db_path, "equipamento", modelo)
+                salvar_opcao_cadastro(estado.db_path, "situacao", situacao)
+                salvar_opcao_cadastro(
+                    estado.db_path, "localizacao", localizacao_atual
+                )
+                salvar_opcao_cadastro(estado.db_path, "origem", origem)
+            except ValueError as erro:
+                dados_form = dict(formulario)
+                dados_form["id"] = equip_id
+                self._html(
+                    400,
+                    pagina(
+                        "Editar Equipamento",
+                        self._form_editar_equipamento(
+                            csrf, dados_form, erro=str(erro)
+                        ),
+                        usuario,
+                        csrf,
+                    ),
+                )
+                return
+
+            self._html(
+                200,
+                pagina(
+                    "Consulta",
+                    self._tela_consulta(
+                        csrf,
+                        mensagem="Equipamento atualizado com sucesso.",
+                    ),
+                    usuario,
+                    csrf,
+                ),
             )
 
         def _tela_consulta(self, csrf, termo="", erro="", mensagem=""):
             itens = buscar_equipamentos(estado.db_path, termo)
             na_fila = {item["id"] for item in listar_fila(estado.db_path)}
+            series_dup, patr_dup = obter_duplicados(estado.db_path)
+
             if itens:
                 linhas = ""
                 for item in itens:
@@ -582,10 +890,18 @@ def criar_handler(estado: Estado):
                     localizacao = item["localizacao_atual"] if "localizacao_atual" in chaves else ""
                     origem = item["origem"] if "origem" in chaves else ""
 
+                    dup_s = item["numero_serie"] in series_dup
+                    dup_p = bool(item["patrimonio"]
+                                 ) and item["patrimonio"] in patr_dup
+                    estilo_linha = ' style="background-color:#fef3c7;"' if (
+                        dup_s or dup_p) else ""
+                    badge_s = ' <strong style="color:#b45309;">(REPETIDO)</strong>' if dup_s else ""
+                    badge_p = ' <strong style="color:#b45309;">(REPETIDO)</strong>' if dup_p else ""
+
                     if item["id"] in na_fila:
-                        acao = "<span>Na fila</span>"
+                        acao_fila = "<span>Na fila</span>"
                     else:
-                        acao = (
+                        acao_fila = (
                             f'<form method="post" action="/fila/adicionar">'
                             f'<input type="hidden" name="csrf" value="{csrf}">'
                             f'<input type="hidden" name="equipamento_id" value="{item["id"]}">'
@@ -593,17 +909,19 @@ def criar_handler(estado: Estado):
                             f'<button type="submit">Adicionar à fila</button>'
                             f'</form>'
                         )
+                    acao_editar = f'<a href="/equipamentos/editar?id={item["id"]}">Editar</a>'
                     linhas += (
-                        "<tr>"
-                        f"<td>{_esc(item['numero_serie'])}</td>"
-                        f"<td>{_esc(item['patrimonio'])}</td>"
+                        f"<tr{estilo_linha}>"
+                        f"<td>{_esc(item['numero_serie'])}{badge_s}</td>"
+                        f"<td>{_esc(item['patrimonio'])}{badge_p}</td>"
                         f"<td>{_esc(item['modelo'])}</td>"
                         f"<td>{_esc(situacao)}</td>"
                         f"<td>{_esc(localizacao)}</td>"
                         f"<td>{_esc(origem)}</td>"
                         f"<td>{_esc(item['status'])}</td>"
                         f"<td>{_esc(item['data_entrada'])}</td>"
-                        f"<td>{acao}</td>"
+                        f"<td>{acao_editar}</td>"
+                        f"<td>{acao_fila}</td>"
                         "</tr>"
                     )
                 tabela = f"""
@@ -619,6 +937,7 @@ def criar_handler(estado: Estado):
                       <th>Origem</th>
                       <th>Status</th>
                       <th>Data de Entrada</th>
+                      <th>Editar</th>
                       <th>Fila</th>
                     </tr>
                   </thead>
@@ -629,8 +948,15 @@ def criar_handler(estado: Estado):
             else:
                 tabela = "<p>Nenhum equipamento encontrado.</p>"
 
+            alerta_dup = ""
+            if series_dup or patr_dup:
+                alerta_dup = aviso(
+                    "Atenção: há itens com número de série ou patrimônio repetido destacados em amarelo na tabela."
+                )
+
             return f"""
             <h1>Consulta de Equipamentos</h1>
+            {alerta_dup}
             {aviso(erro)}
             {ok(mensagem)}
             <form method="get" action="/consulta" class="estreito">
@@ -641,11 +967,11 @@ def criar_handler(estado: Estado):
             {tabela}
             """
 
-        def _tela_fila(self, csrf, usuario, erro="", mensagem="", escopo="minha"):
+        def _tela_fila(self, csrf, usuario, erro="", mensagem="", escopo="minha", termo=""):
             is_admin = usuario["perfil"] == "admin"
             escopo = "geral" if (escopo == "geral" and is_admin) else "minha"
             alvo = None if escopo == "geral" else usuario["id"]
-            itens = listar_fila(estado.db_path, alvo)
+            itens = listar_fila(estado.db_path, alvo, termo=termo)
             if is_admin:
                 alternar = (
                     '<p><a href="/fila?escopo=minha">Ver só minha fila</a> | '
@@ -658,6 +984,15 @@ def criar_handler(estado: Estado):
                 if escopo == "geral"
                 else f"Minha fila da AR ({_esc(usuario['login'])})"
             )
+            busca_html = f"""
+            <form method="get" action="/fila" class="estreito">
+              <input type="hidden" name="escopo" value="{_esc(escopo)}">
+              <label for="q_fila">Pesquisar na fila (série, patrimônio ou modelo)</label>
+              <input id="q_fila" name="q" value="{_esc(termo)}" placeholder="Ex.: SN-100">
+              <button type="submit">Pesquisar</button>
+            </form>
+            """
+
             if itens:
                 linhas = "".join(
                     "<tr>"
@@ -698,8 +1033,13 @@ def criar_handler(estado: Estado):
                 </form>
                 """
             else:
-                tabela = """
-                <p>A fila está vazia. Adicione equipamentos pela tela de <a href="/consulta">Consulta</a>.</p>
+                msg_vazia = (
+                    "Nenhum item na fila corresponde à pesquisa."
+                    if termo
+                    else 'A fila está vazia. Adicione equipamentos pela tela de <a href="/consulta">Consulta</a>.'
+                )
+                tabela = f"""
+                <p>{msg_vazia}</p>
                 <button type="button" disabled>Limpar fila</button>
                 <p class="nota">O botão fica inativo enquanto a fila estiver vazia ou até você confirmar que a AR deu certo.</p>
                 """
@@ -710,12 +1050,14 @@ def criar_handler(estado: Estado):
             {aviso(REGRA_FILA)}
             {aviso(erro)}
             {ok(mensagem)}
+            {busca_html}
             <p>Não existe limpeza automática. Os itens abaixo permanecem na fila até você confirmar a AR e clicar em <strong>Limpar fila</strong>.</p>
             {tabela}
             """
 
         def _tela_historico(self, termo=""):
             itens = listar_historico(estado.db_path, termo)
+            link_exportar = f"/historico/exportar?q={quote(termo)}" if termo else "/historico/exportar"
             if itens:
                 linhas = ""
                 for item in itens:
@@ -764,6 +1106,7 @@ def criar_handler(estado: Estado):
               <label for="q">Buscar por AR, série, patrimônio, equipamento ou usuário</label>
               <input id="q" name="q" value="{_esc(termo)}" placeholder="Ex.: AR-2026-01">
               <button type="submit">Buscar</button>
+              <p><a href="{link_exportar}"><button type="button">Baixar planilha (CSV)</button></a></p>
             </form>
             {tabela}
             """
@@ -774,8 +1117,13 @@ def criar_handler(estado: Estado):
             if not bruto_id.isdigit():
                 self._html(
                     400,
-                    pagina("Consulta", self._tela_consulta(csrf, termo,
-                           erro="Equipamento inválido."), usuario, csrf),
+                    pagina(
+                        "Consulta",
+                        self._tela_consulta(
+                            csrf, termo, erro="Equipamento inválido."),
+                        usuario,
+                        csrf,
+                    ),
                 )
                 return
             try:
@@ -783,14 +1131,24 @@ def criar_handler(estado: Estado):
             except ValueError as erro:
                 self._html(
                     400,
-                    pagina("Consulta", self._tela_consulta(
-                        csrf, termo, erro=str(erro)), usuario, csrf),
+                    pagina(
+                        "Consulta",
+                        self._tela_consulta(csrf, termo, erro=str(erro)),
+                        usuario,
+                        csrf,
+                    ),
                 )
                 return
             self._html(
                 200,
-                pagina("Consulta", self._tela_consulta(
-                    csrf, termo, mensagem="Equipamento adicionado à fila."), usuario, csrf),
+                pagina(
+                    "Consulta",
+                    self._tela_consulta(
+                        csrf, termo, mensagem="Equipamento adicionado à fila."
+                    ),
+                    usuario,
+                    csrf,
+                ),
             )
 
         def _fila_remover(self, usuario, csrf, formulario):
@@ -801,8 +1159,14 @@ def criar_handler(estado: Estado):
             if not bruto_id.isdigit():
                 self._html(
                     400,
-                    pagina("Fila da AR", self._tela_fila(
-                        csrf, usuario, erro="Equipamento inválido.", escopo=escopo), usuario, csrf),
+                    pagina(
+                        "Fila da AR",
+                        self._tela_fila(
+                            csrf, usuario, erro="Equipamento inválido.", escopo=escopo
+                        ),
+                        usuario,
+                        csrf,
+                    ),
                 )
                 return
             try:
@@ -812,14 +1176,28 @@ def criar_handler(estado: Estado):
             except PermissionError as erro:
                 self._html(
                     403,
-                    pagina("Fila da AR", self._tela_fila(
-                        csrf, usuario, erro=str(erro), escopo=escopo), usuario, csrf),
+                    pagina(
+                        "Fila da AR",
+                        self._tela_fila(
+                            csrf, usuario, erro=str(erro), escopo=escopo),
+                        usuario,
+                        csrf,
+                    ),
                 )
                 return
             self._html(
                 200,
-                pagina("Fila da AR", self._tela_fila(
-                    csrf, usuario, mensagem="Equipamento removido da fila.", escopo=escopo), usuario, csrf),
+                pagina(
+                    "Fila da AR",
+                    self._tela_fila(
+                        csrf,
+                        usuario,
+                        mensagem="Equipamento removido da fila.",
+                        escopo=escopo,
+                    ),
+                    usuario,
+                    csrf,
+                ),
             )
 
         def _fila_limpar(self, usuario, csrf, formulario):
@@ -850,8 +1228,13 @@ def criar_handler(estado: Estado):
             msg = f"Fila limpa manualmente. {removidos} equipamento(s) registrado(s) com saída na AR {referencia}."
             self._html(
                 200,
-                pagina("Fila da AR", self._tela_fila(
-                    csrf, usuario, mensagem=msg, escopo=escopo), usuario, csrf),
+                pagina(
+                    "Fila da AR",
+                    self._tela_fila(
+                        csrf, usuario, mensagem=msg, escopo=escopo),
+                    usuario,
+                    csrf,
+                ),
             )
 
         def _login(self, erro=""):
@@ -880,8 +1263,9 @@ def criar_handler(estado: Estado):
               </form>
             </section>
             """
-            self._html(200 if not erro else 401, pagina(
-                "Entrar", corpo), cookie=token)
+            self._html(
+                200 if not erro else 401, pagina("Entrar", corpo), cookie=token
+            )
             return
 
         def _entrar(self, formulario):
@@ -890,10 +1274,6 @@ def criar_handler(estado: Estado):
             csrf_enviado = formulario.get("csrf", "")
             csrf_salvo = sessao.get("csrf", "") if sessao else ""
             if not sessao or not secrets.compare_digest(csrf_enviado, csrf_salvo):
-                print(
-                    f"[DEBUG LOGIN] token_recebido={bool(token)} sessao_existe={bool(sessao)} "
-                    f"csrf_match={bool(sessao and csrf_enviado == csrf_salvo)}"
-                )
                 self._html(
                     400,
                     pagina(
@@ -910,7 +1290,9 @@ def criar_handler(estado: Estado):
             if (
                 usuario is None
                 or not usuario["ativo"]
-                or not conferir_senha(formulario.get("senha", ""), usuario["senha_hash"])
+                or not conferir_senha(
+                    formulario.get("senha", ""), usuario["senha_hash"]
+                )
             ):
                 self._login("Login ou senha incorretos.")
                 return
@@ -945,7 +1327,8 @@ def criar_handler(estado: Estado):
                     pagina(
                         "Trocar senha",
                         self._form_senha(
-                            "A nova senha precisa ter pelo menos 8 caracteres."),
+                            "A nova senha precisa ter pelo menos 8 caracteres."
+                        ),
                         usuario,
                         csrf,
                     ),
@@ -957,7 +1340,8 @@ def criar_handler(estado: Estado):
                     pagina(
                         "Trocar senha",
                         self._form_senha(
-                            "A confirmação não confere com a nova senha."),
+                            "A confirmação não confere com a nova senha."
+                        ),
                         usuario,
                         csrf,
                     ),
@@ -968,7 +1352,9 @@ def criar_handler(estado: Estado):
                     "SELECT senha_hash FROM usuarios WHERE id = ?",
                     (usuario["id"],),
                 ).fetchone()
-                if not conferir_senha(formulario.get("atual", ""), atual["senha_hash"]):
+                if not conferir_senha(
+                    formulario.get("atual", ""), atual["senha_hash"]
+                ):
                     self._html(
                         401,
                         pagina(
@@ -985,8 +1371,12 @@ def criar_handler(estado: Estado):
                 )
             self._html(
                 200,
-                pagina("Trocar senha", self._form_senha(
-                    mensagem="Senha alterada."), usuario, csrf),
+                pagina(
+                    "Trocar senha",
+                    self._form_senha(mensagem="Senha alterada."),
+                    usuario,
+                    csrf,
+                ),
             )
 
         def _csrf_atual(self):
@@ -1013,7 +1403,9 @@ def criar_handler(estado: Estado):
             self.send_header("Location", destino)
             if apagar_cookie:
                 self.send_header(
-                    "Set-Cookie", "bipaar=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0")
+                    "Set-Cookie",
+                    "bipaar=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0",
+                )
             self.end_headers()
 
         def _html(self, status, corpo, cookie=None):
@@ -1027,7 +1419,9 @@ def criar_handler(estado: Estado):
             self.send_header("X-Content-Type-Options", "nosniff")
             if cookie:
                 self.send_header(
-                    "Set-Cookie", f"bipaar={cookie}; HttpOnly; SameSite=Lax; Path=/")
+                    "Set-Cookie",
+                    f"bipaar={cookie}; HttpOnly; SameSite=Lax; Path=/",
+                )
             self.end_headers()
             self.wfile.write(conteudo)
 
