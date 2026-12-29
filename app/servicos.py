@@ -585,3 +585,21 @@ def salvar_opcao_cadastro(db_path, categoria, valor):
             "INSERT OR IGNORE INTO opcoes_cadastro (categoria, valor) VALUES (?, ?)",
             (categoria, valor),
         )
+
+
+def excluir_equipamento(db_path, equipamento_id: int) -> bool:
+    """Remove o equipamento do banco, da fila_ar e de movimentacoes."""
+    with transacao(db_path) as conexao:
+        conexao.execute(
+            "DELETE FROM fila_ar WHERE equipamento_id = ?",
+            (equipamento_id,),
+        )
+        conexao.execute(
+            "DELETE FROM movimentacoes WHERE equipamento_id = ?",
+            (equipamento_id,),
+        )
+        cur = conexao.execute(
+            "DELETE FROM equipamentos WHERE id = ?",
+            (equipamento_id,),
+        )
+        return cur.rowcount > 0

@@ -17,6 +17,7 @@ from app.servicos import (
     cadastrar_equipamento,
     criar_usuario,
     editar_equipamento,
+    excluir_equipamento,
     excluir_usuario,
     exportar_historico_csv,
     limpar_fila_confirmada,
@@ -107,7 +108,7 @@ def criar_handler(estado: Estado):
                         400,
                         pagina(
                             "Pedido recusado",
-                            "<h1>Pedido recusado</h1><p>Atualize a página e tente de novo.</p>",
+                            '<div class="card"><h2>Pedido recusado</h2><p>Atualize a página e tente de novo.</p></div>',
                             usuario,
                             csrf,
                         ),
@@ -139,15 +140,67 @@ def criar_handler(estado: Estado):
 
             if caminho == "/painel":
                 fila_qtd = len(listar_fila(estado.db_path))
+                total_equip = len(buscar_equipamentos(estado.db_path, ""))
+                total_areas = 8 if usuario["perfil"] == "admin" else 6
                 corpo = f"""
-                <h1>Painel</h1>
-                <p>O servidor desta versão já exige login e grava equipamentos no banco local. A planilha original não é lida nem alterada aqui.</p>
-                <div class="grade">
-                  <a class="cartao" href="/cadastro"><h2>Cadastro</h2><p>Registre novos equipamentos com número de série, patrimônio e modelo.</p></a>
-                  <a class="cartao" href="/consulta"><h2>Consulta</h2><p>Busque, edite equipamentos e envie para a fila da AR.</p></a>
-                  <a class="cartao" href="/fila"><h2>Fila da AR ({fila_qtd})</h2><p>{REGRA_FILA}</p></a>
-                  <a class="cartao" href="/edocs"><h2>e-Docs</h2><p>O preenchimento da AR vai rodar no navegador deste computador, depois da sua conferência.</p></a>
-                </div>
+                <section class="hero">
+                  <div class="eyebrow">VISÃO GERAL</div>
+                  <h2>Painel</h2>
+                  <p>O servidor desta versão já exige login e grava equipamentos no banco local. A planilha original não é lida nem alterada aqui.</p>
+                </section>
+
+                <section class="grid-cards">
+                  <a class="action-card" href="/cadastro">
+                    <div>
+                      <span class="action-icon" aria-hidden="true">💻</span>
+                      <h3>Cadastro</h3>
+                      <p>Registre novos equipamentos com número de série, patrimônio e modelo.</p>
+                    </div>
+                    <span class="action-arrow" aria-hidden="true">→</span>
+                  </a>
+
+                  <a class="action-card" href="/consulta">
+                    <div>
+                      <span class="action-icon" aria-hidden="true">🔍</span>
+                      <h3>Consulta</h3>
+                      <p>Busque, edite equipamentos e envie para a fila da AR.</p>
+                    </div>
+                    <span class="action-arrow" aria-hidden="true">→</span>
+                  </a>
+
+                  <a class="action-card" href="/fila">
+                    <div>
+                      <span class="action-icon" aria-hidden="true">☑</span>
+                      <h3>Fila da AR ({fila_qtd})</h3>
+                      <p>{_esc(REGRA_FILA)}</p>
+                    </div>
+                    <span class="action-arrow" aria-hidden="true">→</span>
+                  </a>
+
+                  <a class="action-card" href="/edocs">
+                    <div>
+                      <span class="action-icon" aria-hidden="true">📄</span>
+                      <h3>e-Docs</h3>
+                      <p>O preenchimento da AR vai rodar no navegador deste computador, depois da sua conferência.</p>
+                    </div>
+                    <span class="action-arrow" aria-hidden="true">→</span>
+                  </a>
+                </section>
+
+                <section class="grid-stats">
+                  <div class="stat-card">
+                    <div class="stat-value">{total_equip}</div>
+                    <div class="stat-label">Equipamentos cadastrados nesta aplicação</div>
+                  </div>
+                  <div class="stat-card">
+                    <div class="stat-value">{fila_qtd}</div>
+                    <div class="stat-label">Itens na fila da AR</div>
+                  </div>
+                  <div class="stat-card">
+                    <div class="stat-value">{total_areas}</div>
+                    <div class="stat-label">Áreas de navegação</div>
+                  </div>
+                </section>
                 """
                 self._html(200, pagina("Painel", corpo, usuario, csrf))
                 return
@@ -185,7 +238,7 @@ def criar_handler(estado: Estado):
                         404,
                         pagina(
                             "Não encontrado",
-                            "<h1>Equipamento não encontrado</h1>",
+                            '<div class="card"><h2>Equipamento não encontrado</h2></div>',
                             usuario,
                             csrf,
                         ),
@@ -204,6 +257,10 @@ def criar_handler(estado: Estado):
 
             if caminho == "/equipamentos/editar" and self.command == "POST":
                 self._editar_equipamento(usuario, csrf, formulario)
+                return
+
+            if caminho == "/equipamentos/excluir" and self.command == "POST":
+                self._excluir_equipamento(usuario, csrf, formulario)
                 return
 
             if caminho == "/fila" and self.command == "GET":
@@ -277,9 +334,8 @@ def criar_handler(estado: Estado):
 
             if caminho == "/historico/exportar" and self.command == "GET":
                 termo = parametros.get("q", [""])[-1]
-                conteudo_csv = exportar_historico_csv(estado.db_path, termo).encode(
-                    "utf-8"
-                )
+                conteudo_csv = exportar_historico_csv(
+                    estado.db_path, termo).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "text/csv; charset=utf-8")
                 self.send_header(
@@ -294,13 +350,41 @@ def criar_handler(estado: Estado):
 
             if caminho == "/edocs":
                 corpo = f"""
-                <h1>e-Docs</h1>
-                <ol>
-                  <li>O agente deste computador preenche a tabela da AR no Edge.</li>
-                  <li>Você confere o documento na tela do e-Docs.</li>
-                  <li>Se deu certo, você confirma. Se deu erro, nada é movido e a fila continua.</li>
-                </ol>
-                <p>{REGRA_FILA}</p>
+                <div class="page-head">
+                  <div class="page-icon" aria-hidden="true">📄</div>
+                  <div>
+                    <h2>e-Docs</h2>
+                    <p>Orientações para conferir a fila e preparar a AR.</p>
+                  </div>
+                </div>
+
+                <div class="card" style="display:flex;align-items:center;gap:16px;padding:18px 22px;">
+                  <span class="page-icon" style="border-radius:999px;font-weight:700;">1</span>
+                  <div>
+                    <strong>Abra o e-Docs</strong>
+                    <div style="color:var(--text-muted);font-size:0.9rem;">O agente deste computador preenche a tabela da AR no Edge.</div>
+                  </div>
+                </div>
+
+                <div class="card" style="display:flex;align-items:center;gap:16px;padding:18px 22px;">
+                  <span class="page-icon" style="border-radius:999px;font-weight:700;">2</span>
+                  <div>
+                    <strong>Confira o documento</strong>
+                    <div style="color:var(--text-muted);font-size:0.9rem;">Você confere o documento na tela do e-Docs.</div>
+                  </div>
+                </div>
+
+                <div class="card" style="display:flex;align-items:center;gap:16px;padding:18px 22px;">
+                  <span class="page-icon" style="border-radius:999px;font-weight:700;">3</span>
+                  <div>
+                    <strong>Confirme antes de limpar</strong>
+                    <div style="color:var(--text-muted);font-size:0.9rem;">Se deu certo, você confirma. Se deu erro, nada é movido e a fila continua.</div>
+                  </div>
+                </div>
+
+                <div class="alerta">
+                  {_esc(REGRA_FILA)}
+                </div>
                 """
                 self._html(200, pagina("e-Docs", corpo, usuario, csrf))
                 return
@@ -311,7 +395,7 @@ def criar_handler(estado: Estado):
                         403,
                         pagina(
                             "Sem permissão",
-                            "<h1>Sem permissão</h1><p>Sua conta não pode abrir esta tela.</p>",
+                            '<div class="card"><h2>Sem permissão</h2><p>Sua conta não pode abrir esta tela.</p></div>',
                             usuario,
                             csrf,
                         ),
@@ -319,11 +403,12 @@ def criar_handler(estado: Estado):
                     return
 
                 if caminho == "/usuarios" and self.command == "GET":
+                    msg = parametros.get("msg", [""])[-1]
                     self._html(
                         200,
                         pagina(
                             "Usuários",
-                            self._tela_usuarios(usuario, csrf),
+                            self._tela_usuarios(usuario, csrf, mensagem=msg),
                             usuario,
                             csrf,
                         ),
@@ -342,22 +427,33 @@ def criar_handler(estado: Estado):
                     self._usuario_excluir(usuario, csrf, formulario)
                     return
 
-            if caminho == "/senha" and self.command == "GET":
-                self._html(
-                    200,
-                    pagina("Trocar senha", self._form_senha(), usuario, csrf),
-                )
-                return
-
-            if caminho == "/senha" and self.command == "POST":
-                self._trocar_senha(usuario, csrf, formulario)
-                return
+            if caminho == "/senha":
+                if usuario["perfil"] != "admin":
+                    self._html(
+                        403,
+                        pagina(
+                            "Sem permissão",
+                            '<div class="card"><h2>Sem permissão</h2><p>A troca de senha é realizada exclusivamente pelo administrador.</p></div>',
+                            usuario,
+                            csrf,
+                        ),
+                    )
+                    return
+                if self.command == "GET":
+                    self._html(
+                        200,
+                        pagina("Trocar senha", self._form_senha(), usuario, csrf),
+                    )
+                    return
+                if self.command == "POST":
+                    self._trocar_senha(usuario, csrf, formulario)
+                    return
 
             self._html(
                 404,
                 pagina(
                     "Não encontrado",
-                    "<h1>Não encontrado</h1><p>Esta página não existe.</p>",
+                    '<div class="card"><h2>Não encontrado</h2><p>Esta página não existe.</p></div>',
                     usuario,
                     csrf,
                 ),
@@ -377,26 +473,26 @@ def criar_handler(estado: Estado):
                     acao_excluir = '<span class="nota">-</span>'
                 else:
                     acao_status = (
-                        f'<form method="post" action="/usuarios/status">'
+                        f'<form method="post" action="/usuarios/status" style="margin:0;">'
                         f'<input type="hidden" name="csrf" value="{csrf}">'
                         f'<input type="hidden" name="usuario_id" value="{item["id"]}">'
-                        f'<button type="submit">{botao_status}</button>'
+                        f'<button type="submit" class="btn-secundario btn-sm">{botao_status}</button>'
                         f'</form>'
                     )
                     acao_excluir = (
-                        f'<form method="post" action="/usuarios/excluir" '
+                        f'<form method="post" action="/usuarios/excluir" style="margin:0;" '
                         f'onsubmit="return confirm(\'Tem certeza que deseja excluir este usuário?\');">'
                         f'<input type="hidden" name="csrf" value="{csrf}">'
                         f'<input type="hidden" name="usuario_id" value="{item["id"]}">'
-                        f'<button type="submit" style="background:#b91c1c;color:#fff;">Excluir</button>'
+                        f'<button type="submit" class="btn-perigo btn-sm">Excluir</button>'
                         f'</form>'
                     )
                 acao_senha = (
-                    f'<form method="post" action="/usuarios/senha">'
+                    f'<form method="post" action="/usuarios/senha" style="display:flex;gap:8px;align-items:center;margin:0;">'
                     f'<input type="hidden" name="csrf" value="{csrf}">'
                     f'<input type="hidden" name="usuario_id" value="{item["id"]}">'
-                    f'<input type="password" name="nova_senha" placeholder="Nova senha (8+)" minlength="8" required>'
-                    f'<button type="submit">Redefinir</button>'
+                    f'<input type="password" name="nova_senha" placeholder="Nova senha (8+)" minlength="8" required style="margin:0;min-width:130px;">'
+                    f'<button type="submit" class="btn-sm">Redefinir</button>'
                     f'</form>'
                 )
                 linhas += (
@@ -412,41 +508,61 @@ def criar_handler(estado: Estado):
                 )
 
             return f"""
-            <h1>Usuários</h1>
+            <div class="page-head">
+              <div class="page-icon" aria-hidden="true">👥</div>
+              <div>
+                <h2>Usuários</h2>
+                <p>Crie, ative, redefina senhas ou remova acessos ao sistema.</p>
+              </div>
+            </div>
             {aviso(erro)}
             {ok(mensagem)}
-            <section class="cartao estreito">
-              <h2>Novo usuário</h2>
+            <section class="card card-form">
+              <h3 style="margin-top:0;">Novo usuário</h3>
               <form method="post" action="/usuarios/criar">
                 <input type="hidden" name="csrf" value="{csrf}">
-                <label for="nome">Nome</label>
-                <input id="nome" name="nome" required>
-                <label for="login_novo">Login</label>
-                <input id="login_novo" name="login" required>
-                <label for="senha_novo">Senha inicial (mínimo 8 caracteres)</label>
-                <input id="senha_novo" name="senha" type="password" minlength="8" required>
-                <label for="perfil">Perfil</label>
-                <select id="perfil" name="perfil">
-                  <option value="operador">operador</option>
-                  <option value="admin">admin</option>
-                </select>
-                <button type="submit">Criar usuário</button>
+                <div class="form-grid">
+                  <div>
+                    <label for="nome">Nome *</label>
+                    <input id="nome" name="nome" required>
+                  </div>
+                  <div>
+                    <label for="login_novo">Login *</label>
+                    <input id="login_novo" name="login" required>
+                  </div>
+                  <div>
+                    <label for="senha_novo">Senha inicial (mínimo 8) *</label>
+                    <input id="senha_novo" name="senha" type="password" minlength="8" required>
+                  </div>
+                  <div>
+                    <label for="perfil">Perfil *</label>
+                    <select id="perfil" name="perfil">
+                      <option value="operador">operador</option>
+                      <option value="admin">admin</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="form-actions">
+                  <button type="submit">Criar usuário</button>
+                </div>
               </form>
             </section>
-            <table>
-              <thead>
-                <tr>
-                  <th>Nome</th>
-                  <th>Login</th>
-                  <th>Perfil</th>
-                  <th>Ativo</th>
-                  <th>Status</th>
-                  <th>Redefinir senha</th>
-                  <th>Excluir</th>
-                </tr>
-              </thead>
-              <tbody>{linhas}</tbody>
-            </table>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Nome</th>
+                    <th>Login</th>
+                    <th>Perfil</th>
+                    <th>Ativo</th>
+                    <th>Status</th>
+                    <th>Redefinir senha</th>
+                    <th>Excluir</th>
+                  </tr>
+                </thead>
+                <tbody>{linhas}</tbody>
+              </table>
+            </div>
             """
 
         def _usuario_criar(self, usuario, csrf, formulario):
@@ -511,15 +627,7 @@ def criar_handler(estado: Estado):
                 )
                 return
             msg = "Usuário reativado." if novo_status else "Usuário desativado."
-            self._html(
-                200,
-                pagina(
-                    "Usuários",
-                    self._tela_usuarios(usuario, csrf, mensagem=msg),
-                    usuario,
-                    csrf,
-                ),
-            )
+            self._redirecionar(f"/usuarios?msg={quote(msg)}")
 
         def _usuario_senha(self, usuario, csrf, formulario):
             bruto_id = formulario.get("usuario_id", "").strip()
@@ -556,8 +664,7 @@ def criar_handler(estado: Estado):
                 pagina(
                     "Usuários",
                     self._tela_usuarios(
-                        usuario, csrf, mensagem="Senha redefinida."
-                    ),
+                        usuario, csrf, mensagem="Senha redefinida."),
                     usuario,
                     csrf,
                 ),
@@ -670,27 +777,51 @@ def criar_handler(estado: Estado):
             )
 
             return f"""
-            <section class="cartao estreito">
-              <h1>Cadastro de Equipamento</h1>
-              {aviso(erro)}
-              {ok(mensagem)}
+            <div class="page-head">
+              <div class="page-icon" aria-hidden="true">💻</div>
+              <div>
+                <h2>Cadastro de Equipamento</h2>
+                <p>Preencha os dados do equipamento antes de cadastrar.</p>
+              </div>
+            </div>
+            {aviso(erro)}
+            {ok(mensagem)}
+            <section class="card card-form">
               <form method="post" action="/cadastro">
                 <input type="hidden" name="csrf" value="{csrf}">
-                <label for="patrimonio">Nº de Patrimônio (opcional)</label>
-                <input id="patrimonio" name="patrimonio" value="{_esc(valores.get('patrimonio', ''))}">
-                <label for="numero_serie">Nº de Série</label>
-                <input id="numero_serie" name="numero_serie" value="{_esc(valores.get('numero_serie', ''))}" required autofocus>
-                <label for="modelo">Equipamento (pesquise ou digite um novo)</label>
-                {campo_equipamento}
-                <label for="situacao">Situação</label>
-                {campo_situacao}
-                <label for="localizacao_atual">Localização Atual</label>
-                {campo_localizacao}
-                <label for="origem">Origem</label>
-                {campo_origem}
-                <label for="observacoes">Observações (opcional)</label>
-                <input id="observacoes" name="observacoes" value="{_esc(valores.get('observacoes', ''))}">
-                <button type="submit">Cadastrar</button>
+                <div class="form-grid">
+                  <div>
+                    <label for="patrimonio">Nº de Patrimônio (opcional)</label>
+                    <input id="patrimonio" name="patrimonio" value="{_esc(valores.get('patrimonio', ''))}">
+                  </div>
+                  <div>
+                    <label for="numero_serie">Nº de Série *</label>
+                    <input id="numero_serie" name="numero_serie" value="{_esc(valores.get('numero_serie', ''))}" required autofocus>
+                  </div>
+                  <div class="full">
+                    <label for="modelo">Equipamento (pesquise ou digite um novo) *</label>
+                    {campo_equipamento}
+                  </div>
+                  <div>
+                    <label for="situacao">Situação *</label>
+                    {campo_situacao}
+                  </div>
+                  <div>
+                    <label for="localizacao_atual">Localização Atual</label>
+                    {campo_localizacao}
+                  </div>
+                  <div>
+                    <label for="origem">Origem</label>
+                    {campo_origem}
+                  </div>
+                  <div class="full">
+                    <label for="observacoes">Observações (opcional)</label>
+                    <textarea id="observacoes" name="observacoes" rows="3">{_esc(valores.get('observacoes', ''))}</textarea>
+                  </div>
+                </div>
+                <div class="form-actions">
+                  <button type="submit">Cadastrar</button>
+                </div>
               </form>
             </section>
             """
@@ -740,29 +871,53 @@ def criar_handler(estado: Estado):
             )
 
             return f"""
-            <section class="cartao estreito">
-              <h1>Editar Equipamento</h1>
-              {aviso(erro)}
-              {ok(mensagem)}
+            <div class="page-head">
+              <div class="page-icon" aria-hidden="true">✏</div>
+              <div>
+                <h2>Editar Equipamento</h2>
+                <p>Atualize as informações e clique em salvar.</p>
+              </div>
+            </div>
+            {aviso(erro)}
+            {ok(mensagem)}
+            <section class="card card-form">
               <form method="post" action="/equipamentos/editar">
                 <input type="hidden" name="csrf" value="{csrf}">
                 <input type="hidden" name="equipamento_id" value="{_esc(_val('id'))}">
-                <label for="patrimonio">Nº de Patrimônio (opcional)</label>
-                <input id="patrimonio" name="patrimonio" value="{_esc(_val('patrimonio'))}">
-                <label for="numero_serie">Nº de Série</label>
-                <input id="numero_serie" name="numero_serie" value="{_esc(_val('numero_serie'))}" required>
-                <label for="modelo">Equipamento</label>
-                {campo_equipamento}
-                <label for="situacao">Situação</label>
-                {campo_situacao}
-                <label for="localizacao_atual">Localização Atual</label>
-                {campo_localizacao}
-                <label for="origem">Origem</label>
-                {campo_origem}
-                <label for="observacoes">Observações (opcional)</label>
-                <input id="observacoes" name="observacoes" value="{_esc(_val('observacoes'))}">
-                <button type="submit">Salvar alterações</button>
-                <p><a href="/consulta">Voltar para Consulta</a></p>
+                <div class="form-grid">
+                  <div>
+                    <label for="patrimonio">Nº de Patrimônio (opcional)</label>
+                    <input id="patrimonio" name="patrimonio" value="{_esc(_val('patrimonio'))}">
+                  </div>
+                  <div>
+                    <label for="numero_serie">Nº de Série *</label>
+                    <input id="numero_serie" name="numero_serie" value="{_esc(_val('numero_serie'))}" required>
+                  </div>
+                  <div class="full">
+                    <label for="modelo">Equipamento *</label>
+                    {campo_equipamento}
+                  </div>
+                  <div>
+                    <label for="situacao">Situação *</label>
+                    {campo_situacao}
+                  </div>
+                  <div>
+                    <label for="localizacao_atual">Localização Atual</label>
+                    {campo_localizacao}
+                  </div>
+                  <div>
+                    <label for="origem">Origem</label>
+                    {campo_origem}
+                  </div>
+                  <div class="full">
+                    <label for="observacoes">Observações (opcional)</label>
+                    <textarea id="observacoes" name="observacoes" rows="3">{_esc(_val('observacoes'))}</textarea>
+                  </div>
+                </div>
+                <div class="form-actions">
+                  <a class="btn btn-secundario" href="/consulta">Voltar para Consulta</a>
+                  <button type="submit">Salvar alterações</button>
+                </div>
               </form>
             </section>
             """
@@ -793,8 +948,7 @@ def criar_handler(estado: Estado):
                 salvar_opcao_cadastro(estado.db_path, "equipamento", modelo)
                 salvar_opcao_cadastro(estado.db_path, "situacao", situacao)
                 salvar_opcao_cadastro(
-                    estado.db_path, "localizacao", localizacao_atual
-                )
+                    estado.db_path, "localizacao", localizacao_atual)
                 salvar_opcao_cadastro(estado.db_path, "origem", origem)
             except ValueError as erro:
                 self._html(
@@ -812,10 +966,8 @@ def criar_handler(estado: Estado):
             msg = f"Equipamento {equip['numero_serie']} cadastrado com sucesso."
             self._html(
                 201,
-                pagina(
-                    "Cadastro", self._form_cadastro(
-                        csrf, mensagem=msg), usuario, csrf
-                ),
+                pagina("Cadastro", self._form_cadastro(
+                    csrf, mensagem=msg), usuario, csrf),
             )
 
         def _editar_equipamento(self, usuario, csrf, formulario):
@@ -845,8 +997,7 @@ def criar_handler(estado: Estado):
                 salvar_opcao_cadastro(estado.db_path, "equipamento", modelo)
                 salvar_opcao_cadastro(estado.db_path, "situacao", situacao)
                 salvar_opcao_cadastro(
-                    estado.db_path, "localizacao", localizacao_atual
-                )
+                    estado.db_path, "localizacao", localizacao_atual)
                 salvar_opcao_cadastro(estado.db_path, "origem", origem)
             except ValueError as erro:
                 dados_form = dict(formulario)
@@ -856,8 +1007,7 @@ def criar_handler(estado: Estado):
                     pagina(
                         "Editar Equipamento",
                         self._form_editar_equipamento(
-                            csrf, dados_form, erro=str(erro)
-                        ),
+                            csrf, dados_form, erro=str(erro)),
                         usuario,
                         csrf,
                     ),
@@ -869,8 +1019,47 @@ def criar_handler(estado: Estado):
                 pagina(
                     "Consulta",
                     self._tela_consulta(
+                        csrf, mensagem="Equipamento atualizado com sucesso."
+                    ),
+                    usuario,
+                    csrf,
+                ),
+            )
+
+        def _excluir_equipamento(self, usuario, csrf, formulario):
+            termo = formulario.get("q", "")
+            bruto_id = formulario.get("equipamento_id", "").strip()
+            if not bruto_id.isdigit():
+                self._html(
+                    400,
+                    pagina(
+                        "Consulta",
+                        self._tela_consulta(
+                            csrf, termo, erro="Equipamento inválido."),
+                        usuario,
                         csrf,
-                        mensagem="Equipamento atualizado com sucesso.",
+                    ),
+                )
+                return
+            excluido = excluir_equipamento(estado.db_path, int(bruto_id))
+            if not excluido:
+                self._html(
+                    404,
+                    pagina(
+                        "Consulta",
+                        self._tela_consulta(
+                            csrf, termo, erro="Equipamento não encontrado."),
+                        usuario,
+                        csrf,
+                    ),
+                )
+                return
+            self._html(
+                200,
+                pagina(
+                    "Consulta",
+                    self._tela_consulta(
+                        csrf, termo, mensagem="Equipamento excluído com sucesso."
                     ),
                     usuario,
                     csrf,
@@ -893,60 +1082,76 @@ def criar_handler(estado: Estado):
                     dup_s = item["numero_serie"] in series_dup
                     dup_p = bool(item["patrimonio"]
                                  ) and item["patrimonio"] in patr_dup
-                    estilo_linha = ' style="background-color:#fef3c7;"' if (
+                    classe_linha = ' class="repetido"' if (
                         dup_s or dup_p) else ""
                     badge_s = ' <strong style="color:#b45309;">(REPETIDO)</strong>' if dup_s else ""
                     badge_p = ' <strong style="color:#b45309;">(REPETIDO)</strong>' if dup_p else ""
 
+                    acao_editar = (
+                        f'<a class="btn btn-secundario btn-sm" '
+                        f'href="/equipamentos/editar?id={item["id"]}">Editar</a>'
+                    )
+
                     if item["id"] in na_fila:
-                        acao_fila = "<span>Na fila</span>"
+                        acao_fila = '<span style="color:var(--text-muted);font-weight:600;font-size:0.78rem;">Na fila</span>'
                     else:
                         acao_fila = (
-                            f'<form method="post" action="/fila/adicionar">'
+                            f'<form method="post" action="/fila/adicionar" style="margin:0;">'
                             f'<input type="hidden" name="csrf" value="{csrf}">'
                             f'<input type="hidden" name="equipamento_id" value="{item["id"]}">'
                             f'<input type="hidden" name="q" value="{_esc(termo)}">'
-                            f'<button type="submit">Adicionar à fila</button>'
+                            f'<button type="submit" class="btn-sm">+ Fila</button>'
                             f'</form>'
                         )
-                    acao_editar = f'<a href="/equipamentos/editar?id={item["id"]}">Editar</a>'
+
+                    acao_excluir = (
+                        f'<form method="post" action="/equipamentos/excluir" style="margin:0;" '
+                        f'onsubmit="return confirm(\'Tem certeza que deseja excluir este equipamento?\');">'
+                        f'<input type="hidden" name="csrf" value="{csrf}">'
+                        f'<input type="hidden" name="equipamento_id" value="{item["id"]}">'
+                        f'<input type="hidden" name="q" value="{_esc(termo)}">'
+                        f'<button type="submit" class="btn-perigo btn-sm">Excluir</button>'
+                        f'</form>'
+                    )
+
+                    acoes = f'<div class="acoes-tabela">{acao_editar}{acao_fila}{acao_excluir}</div>'
+
                     linhas += (
-                        f"<tr{estilo_linha}>"
-                        f"<td>{_esc(item['numero_serie'])}{badge_s}</td>"
-                        f"<td>{_esc(item['patrimonio'])}{badge_p}</td>"
-                        f"<td>{_esc(item['modelo'])}</td>"
-                        f"<td>{_esc(situacao)}</td>"
-                        f"<td>{_esc(localizacao)}</td>"
-                        f"<td>{_esc(origem)}</td>"
-                        f"<td>{_esc(item['status'])}</td>"
-                        f"<td>{_esc(item['data_entrada'])}</td>"
-                        f"<td>{acao_editar}</td>"
-                        f"<td>{acao_fila}</td>"
+                        f"<tr{classe_linha}>"
+                        f'<td data-label="Nº de Série"><strong>{_esc(item["numero_serie"])}</strong>{badge_s}</td>'
+                        f'<td data-label="Patrimônio">{_esc(item["patrimonio"])}{badge_p}</td>'
+                        f'<td data-label="Equipamento">{_esc(item["modelo"])}</td>'
+                        f'<td data-label="Situação">{_esc(situacao)}</td>'
+                        f'<td data-label="Localização">{_esc(localizacao)}</td>'
+                        f'<td data-label="Origem">{_esc(origem)}</td>'
+                        f'<td data-label="Status">{_esc(item["status"])}</td>'
+                        f'<td data-label="Entrada">{_esc(item["data_entrada"])}</td>'
+                        f'<td class="col-acoes" data-label="Ações">{acoes}</td>'
                         "</tr>"
                     )
                 tabela = f"""
-                <div class="tabela-responsiva">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Nº de Série</th>
-                      <th>Patrimônio</th>
-                      <th>Equipamento</th>
-                      <th>Situação</th>
-                      <th>Localização Atual</th>
-                      <th>Origem</th>
-                      <th>Status</th>
-                      <th>Data de Entrada</th>
-                      <th>Editar</th>
-                      <th>Fila</th>
-                    </tr>
-                  </thead>
-                  <tbody>{linhas}</tbody>
-                </table>
+                <p style="color:var(--text-muted);font-size:0.88rem;margin:0 0 10px;">{len(itens)} equipamento(s) encontrado(s)</p>
+                <div class="table-wrap">
+                  <table class="tabela-adaptavel">
+                    <thead>
+                      <tr>
+                        <th>Nº de Série</th>
+                        <th>Patrimônio</th>
+                        <th>Equipamento</th>
+                        <th>Situação</th>
+                        <th>Localização</th>
+                        <th>Origem</th>
+                        <th>Status</th>
+                        <th>Entrada</th>
+                        <th>Ações</th>
+                      </tr>
+                    </thead>
+                    <tbody>{linhas}</tbody>
+                  </table>
                 </div>
                 """
             else:
-                tabela = "<p>Nenhum equipamento encontrado.</p>"
+                tabela = '<div class="card"><p style="margin:0;">Nenhum equipamento encontrado.</p></div>'
 
             alerta_dup = ""
             if series_dup or patr_dup:
@@ -955,15 +1160,25 @@ def criar_handler(estado: Estado):
                 )
 
             return f"""
-            <h1>Consulta de Equipamentos</h1>
+            <div class="page-head">
+              <div class="page-icon" aria-hidden="true">🔍</div>
+              <div>
+                <h2>Consulta de Equipamentos</h2>
+                <p>Encontre registros por série, patrimônio, equipamento, localização ou origem.</p>
+              </div>
+            </div>
             {alerta_dup}
             {aviso(erro)}
             {ok(mensagem)}
-            <form method="get" action="/consulta" class="estreito">
-              <label for="q">Buscar por série, patrimônio, equipamento, localização ou origem</label>
-              <input id="q" name="q" value="{_esc(termo)}" placeholder="Ex.: SN-100">
-              <button type="submit">Buscar</button>
-            </form>
+            <div class="card">
+              <form method="get" action="/consulta" style="margin:0;">
+                <label for="q">Buscar por série, patrimônio, equipamento, localização ou origem</label>
+                <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
+                  <input id="q" name="q" value="{_esc(termo)}" placeholder="Ex.: SN-100" style="flex:1;margin:0;">
+                  <button type="submit">🔍 Buscar</button>
+                </div>
+              </form>
+            </div>
             {tabela}
             """
 
@@ -974,84 +1189,105 @@ def criar_handler(estado: Estado):
             itens = listar_fila(estado.db_path, alvo, termo=termo)
             if is_admin:
                 alternar = (
-                    '<p><a href="/fila?escopo=minha">Ver só minha fila</a> | '
-                    '<a href="/fila?escopo=geral">Ver fila geral</a></p>'
+                    '<p style="margin:0 0 14px;">'
+                    '<a class="btn btn-secundario" href="/fila?escopo=minha">Ver só minha fila</a> '
+                    '<a class="btn btn-secundario" href="/fila?escopo=geral">Ver fila geral</a>'
+                    '</p>'
                 )
             else:
                 alternar = ""
             titulo = (
                 "Fila geral da AR"
                 if escopo == "geral"
-                else f"Minha fila da AR ({_esc(usuario['login'])})"
+                else f"Minha fila da AR ({len(itens)})"
             )
             busca_html = f"""
-            <form method="get" action="/fila" class="estreito">
-              <input type="hidden" name="escopo" value="{_esc(escopo)}">
-              <label for="q_fila">Pesquisar na fila (série, patrimônio ou modelo)</label>
-              <input id="q_fila" name="q" value="{_esc(termo)}" placeholder="Ex.: SN-100">
-              <button type="submit">Pesquisar</button>
-            </form>
+            <div class="card">
+              <form method="get" action="/fila" style="margin:0;">
+                <input type="hidden" name="escopo" value="{_esc(escopo)}">
+                <label for="q_fila">Pesquisar na fila (série, patrimônio ou modelo)</label>
+                <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
+                  <input id="q_fila" name="q" value="{_esc(termo)}" placeholder="Ex.: SN-100" style="flex:1;margin:0;">
+                  <button type="submit">🔍 Pesquisar</button>
+                </div>
+              </form>
+            </div>
             """
 
             if itens:
                 linhas = "".join(
                     "<tr>"
-                    f"<td>{_esc(item['numero_serie'])}</td>"
-                    f"<td>{_esc(item['patrimonio'])}</td>"
-                    f"<td>{_esc(item['modelo'])}</td>"
-                    f"<td>{_esc(item['data_entrada'])}</td>"
-                    f"<td>"
-                    f'<form method="post" action="/fila/remover">'
+                    f'<td data-label="Nº de Série"><strong>{_esc(item["numero_serie"])}</strong></td>'
+                    f'<td data-label="Patrimônio">{_esc(item["patrimonio"])}</td>'
+                    f'<td data-label="Modelo">{_esc(item["modelo"])}</td>'
+                    f'<td data-label="Entrada">{_esc(item["data_entrada"])}</td>'
+                    f'<td class="col-acoes" data-label="Ação">'
+                    f'<form method="post" action="/fila/remover" style="margin:0;">'
                     f'<input type="hidden" name="csrf" value="{csrf}">'
                     f'<input type="hidden" name="equipamento_id" value="{item["id"]}">'
                     f'<input type="hidden" name="escopo" value="{_esc(escopo)}">'
-                    f'<button type="submit">Remover</button>'
+                    f'<button type="submit" class="btn-perigo btn-sm">Remover</button>'
                     f'</form>'
                     f"</td>"
                     "</tr>"
                     for item in itens
                 )
                 tabela = f"""
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Nº de Série</th>
-                      <th>Patrimônio</th>
-                      <th>Modelo</th>
-                      <th>Data de Entrada</th>
-                      <th>Ação</th>
-                    </tr>
-                  </thead>
-                  <tbody>{linhas}</tbody>
-                </table>
-                <form method="post" action="/fila/limpar" class="estreito">
-                  <input type="hidden" name="csrf" value="{csrf}">
-                  <input type="hidden" name="escopo" value="{_esc(escopo)}">
-                  <label for="referencia_ar">Referência da AR concluída (e-Docs)</label>
-                  <input id="referencia_ar" name="referencia_ar" placeholder="Ex.: AR-2026-01" required>
-                  <button type="submit">Limpar fila</button>
-                </form>
+                <div class="table-wrap" style="margin-bottom:20px;">
+                  <table class="tabela-adaptavel">
+                    <thead>
+                      <tr>
+                        <th>Nº de Série</th>
+                        <th>Patrimônio</th>
+                        <th>Modelo</th>
+                        <th>Data de Entrada</th>
+                        <th>Ação</th>
+                      </tr>
+                    </thead>
+                    <tbody>{linhas}</tbody>
+                  </table>
+                </div>
+                <div class="card">
+                  <form method="post" action="/fila/limpar" style="margin:0;">
+                    <input type="hidden" name="csrf" value="{csrf}">
+                    <input type="hidden" name="escopo" value="{_esc(escopo)}">
+                    <label for="referencia_ar">Referência da AR concluída (e-Docs)</label>
+                    <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
+                      <input id="referencia_ar" name="referencia_ar" placeholder="Ex.: AR-2026-01" required style="flex:1;margin:0;max-width:340px;">
+                      <button type="submit">Limpar fila</button>
+                    </div>
+                  </form>
+                </div>
                 """
             else:
                 msg_vazia = (
                     "Nenhum item na fila corresponde à pesquisa."
                     if termo
-                    else 'A fila está vazia. Adicione equipamentos pela tela de <a href="/consulta">Consulta</a>.'
+                    else 'A fila está vazia. Adicione equipamentos pela tela de <a href="/consulta" style="color:var(--primary);font-weight:600;">Consulta</a>.'
                 )
                 tabela = f"""
-                <p>{msg_vazia}</p>
-                <button type="button" disabled>Limpar fila</button>
-                <p class="nota">O botão fica inativo enquanto a fila estiver vazia ou até você confirmar que a AR deu certo.</p>
+                <div class="card" style="text-align:center;padding:36px 20px;">
+                  <div style="font-size:28px;margin-bottom:8px;">📥</div>
+                  <p style="margin:0 0 12px;"><strong>{msg_vazia}</strong></p>
+                  <button type="button" disabled style="opacity:0.5;cursor:not-allowed;">Limpar fila</button>
+                  <p style="color:var(--text-muted);font-size:0.84rem;margin:10px 0 0;">O botão fica inativo enquanto a fila estiver vazia ou até você confirmar que a AR deu certo.</p>
+                </div>
                 """
 
             return f"""
-            <h1>{titulo}</h1>
+            <div class="page-head">
+              <div class="page-icon" aria-hidden="true">☑</div>
+              <div>
+                <h2>{titulo}</h2>
+                <p>Organize os itens para conferência antes de preencher a AR.</p>
+              </div>
+            </div>
             {alternar}
             {aviso(REGRA_FILA)}
             {aviso(erro)}
             {ok(mensagem)}
             {busca_html}
-            <p>Não existe limpeza automática. Os itens abaixo permanecem na fila até você confirmar a AR e clicar em <strong>Limpar fila</strong>.</p>
+            <p style="color:var(--text-muted);font-size:0.88rem;margin:0 0 12px;">Não existe limpeza automática. Os itens abaixo permanecem na fila até você confirmar a AR e clicar em <strong>Limpar fila</strong>.</p>
             {tabela}
             """
 
@@ -1070,44 +1306,55 @@ def criar_handler(estado: Estado):
                     )
                     linhas += (
                         "<tr>"
-                        f"<td>{_esc(item['referencia_ar'])}</td>"
-                        f"<td>{_esc(item['numero_serie'])}</td>"
-                        f"<td>{_esc(item['patrimonio'])}</td>"
-                        f"<td>{_esc(item['modelo'])}</td>"
-                        f"<td>{_esc(responsavel)}</td>"
-                        f"<td>{_esc(item['data_entrada_ref'])}</td>"
-                        f"<td>{_esc(data_saida)}</td>"
+                        f'<td data-label="Referência da AR">{_esc(item["referencia_ar"])}</td>'
+                        f'<td data-label="Nº de Série"><strong>{_esc(item["numero_serie"])}</strong></td>'
+                        f'<td data-label="Patrimônio">{_esc(item["patrimonio"])}</td>'
+                        f'<td data-label="Equipamento">{_esc(item["modelo"])}</td>'
+                        f'<td data-label="Usuário">{_esc(responsavel)}</td>'
+                        f'<td data-label="Data de Entrada">{_esc(item["data_entrada_ref"])}</td>'
+                        f'<td data-label="Data da Saída">{_esc(data_saida)}</td>'
                         "</tr>"
                     )
                 tabela = f"""
-                <div class="tabela-responsiva">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Referência da AR</th>
-                      <th>Nº de Série</th>
-                      <th>Patrimônio</th>
-                      <th>Equipamento</th>
-                      <th>Usuário</th>
-                      <th>Data de Entrada</th>
-                      <th>Data da Saída</th>
-                    </tr>
-                  </thead>
-                  <tbody>{linhas}</tbody>
-                </table>
+                <p style="color:var(--text-muted);font-size:0.88rem;margin:0 0 10px;">{len(itens)} registro(s) encontrado(s)</p>
+                <div class="table-wrap">
+                  <table class="tabela-adaptavel">
+                    <thead>
+                      <tr>
+                        <th>Referência da AR</th>
+                        <th>Nº de Série</th>
+                        <th>Patrimônio</th>
+                        <th>Equipamento</th>
+                        <th>Usuário</th>
+                        <th>Data de Entrada</th>
+                        <th>Data da Saída</th>
+                      </tr>
+                    </thead>
+                    <tbody>{linhas}</tbody>
+                  </table>
                 </div>
                 """
             else:
-                tabela = "<p>Nenhuma saída de AR registrada ainda.</p>"
+                tabela = '<div class="card"><p style="margin:0;">Nenhuma saída de AR registrada ainda.</p></div>'
 
             return f"""
-            <h1>Histórico de ARs</h1>
-            <form method="get" action="/historico" class="estreito">
-              <label for="q">Buscar por AR, série, patrimônio, equipamento ou usuário</label>
-              <input id="q" name="q" value="{_esc(termo)}" placeholder="Ex.: AR-2026-01">
-              <button type="submit">Buscar</button>
-              <p><a href="{link_exportar}"><button type="button">Baixar planilha (CSV)</button></a></p>
-            </form>
+            <div class="page-head">
+              <div class="page-icon" aria-hidden="true">🕒</div>
+              <div>
+                <h2>Histórico de ARs</h2>
+                <p>Consulte referências emitidas, equipamentos associados e exporte em CSV.</p>
+              </div>
+            </div>
+            <div class="card">
+              <form method="get" action="/historico" style="margin:0;">
+                <label for="q">Buscar por AR, série, patrimônio, equipamento ou usuário</label>
+                <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
+                  <input id="q" name="q" value="{_esc(termo)}" placeholder="Ex.: AR-2026-01" style="flex:1;margin:0;">
+                  <button type="submit">🔍 Buscar</button>
+                  <a class="btn btn-secundario" href="{link_exportar}">Baixar planilha (CSV)</a>
+                </div>
+              </form>
+            </div>
             {tabela}
             """
 
@@ -1249,19 +1496,32 @@ def criar_handler(estado: Estado):
                 sessao["csrf"] = csrf
 
             corpo = f"""
-            <section class="cartao estreito">
-              <h1>BipaAR 2.0</h1>
-              <p>Entre com o usuário deste computador central.</p>
-              {aviso(erro)}
-              <form method="post" action="/login">
-                <input type="hidden" name="csrf" value="{csrf}">
-                <label for="login">Login</label>
-                <input id="login" name="login" autocomplete="username" required>
-                <label for="senha">Senha</label>
-                <input id="senha" name="senha" type="password" autocomplete="current-password" required>
-                <button type="submit">Entrar</button>
-              </form>
-            </section>
+            <div class="login-page">
+              <div class="login-topo">
+                <div class="login-brand">
+                  <span class="login-brand-icon" aria-hidden="true">📘</span>
+                  <div>
+                    <small>Gerência de Tecnologia da Informação</small>
+                    <strong>GTI</strong>
+                  </div>
+                </div>
+              </div>
+              <div class="login-wrapper">
+                <div class="login-card">
+                  <h1>BipaAR 2.0</h1>
+                  <p class="login-sub">Entre com o usuário deste computador central.</p>
+                  {aviso(erro)}
+                  <form method="post" action="/login">
+                    <input type="hidden" name="csrf" value="{csrf}">
+                    <label for="login">Login</label>
+                    <input id="login" name="login" type="text" autocomplete="username" required autofocus>
+                    <label for="senha">Senha</label>
+                    <input id="senha" name="senha" type="password" autocomplete="current-password" required>
+                    <button type="submit">Entrar</button>
+                  </form>
+                </div>
+              </div>
+            </div>
             """
             self._html(
                 200 if not erro else 401, pagina("Entrar", corpo), cookie=token
@@ -1278,7 +1538,7 @@ def criar_handler(estado: Estado):
                     400,
                     pagina(
                         "Pedido recusado",
-                        '<h1>Pedido recusado</h1><p>Abra a tela de entrada de novo.</p><p><a href="/login">Voltar para o login</a></p>',
+                        '<div class="login-wrapper"><div class="login-card"><h1>Pedido recusado</h1><p>Abra a tela de entrada de novo.</p><p><a href="/login">Voltar para o login</a></p></div></div>',
                     ),
                 )
                 return
@@ -1302,19 +1562,39 @@ def criar_handler(estado: Estado):
 
         def _form_senha(self, erro="", mensagem=""):
             return f"""
-            <section class="cartao estreito">
-              <h1>Trocar senha</h1>
-              {aviso(erro)}
-              {ok(mensagem)}
-              <form method="post">
+            <div class="page-head">
+              <div class="page-icon" aria-hidden="true">🔑</div>
+              <div>
+                <h2>Trocar senha</h2>
+                <p>Alteração de senha exclusiva do perfil administrador.</p>
+              </div>
+            </div>
+            <div class="alerta">
+              Apenas usuários com perfil <strong>admin</strong> têm acesso a esta tela.
+            </div>
+            {aviso(erro)}
+            {ok(mensagem)}
+            <section class="card card-form">
+              <form method="post" action="/senha">
                 <input type="hidden" name="csrf" value="{self._csrf_atual()}">
-                <label for="atual">Senha atual</label>
-                <input id="atual" name="atual" type="password" autocomplete="current-password" required>
-                <label for="nova">Nova senha</label>
-                <input id="nova" name="nova" type="password" autocomplete="new-password" minlength="8" required>
-                <label for="repetir">Repetir a nova senha</label>
-                <input id="repetir" name="repetir" type="password" autocomplete="new-password" minlength="8" required>
-                <button type="submit">Salvar senha</button>
+                <div class="form-grid">
+                  <div class="full">
+                    <label for="atual">Senha atual *</label>
+                    <input id="atual" name="atual" type="password" autocomplete="current-password" required>
+                  </div>
+                  <div>
+                    <label for="nova">Nova senha (mínimo 8) *</label>
+                    <input id="nova" name="nova" type="password" autocomplete="new-password" minlength="8" required>
+                  </div>
+                  <div>
+                    <label for="repetir">Repetir a nova senha *</label>
+                    <input id="repetir" name="repetir" type="password" autocomplete="new-password" minlength="8" required>
+                  </div>
+                </div>
+                <div class="form-actions">
+                  <a class="btn btn-secundario" href="/painel">Cancelar</a>
+                  <button type="submit">Salvar senha</button>
+                </div>
               </form>
             </section>
             """
