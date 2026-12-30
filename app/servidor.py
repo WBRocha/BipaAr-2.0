@@ -1,4 +1,6 @@
 import json
+import mimetypes
+import os
 import secrets
 import ssl
 from html import escape
@@ -32,9 +34,7 @@ from app.servicos import (
 )
 
 RAIZ = Path(__file__).resolve().parent.parent
-CSS = (Path(__file__).resolve().parent / "static" / "estilo.css").read_text(
-    encoding="utf-8"
-)
+PASTA_STATIC = Path(__file__).resolve().parent / "static"
 
 
 class Estado:
@@ -82,18 +82,53 @@ def criar_handler(estado: Estado):
         def log_message(self, formato, *args):
             return
 
+        def _servir_static(self, nome_arq: str) -> bool:
+            nome_limpo = os.path.basename(nome_arq)
+            caminho_arq = PASTA_STATIC / nome_limpo
+            if not caminho_arq.is_file():
+                return False
+            ext = caminho_arq.suffix.lower()
+            tipos = {
+                ".css": "text/css; charset=utf-8",
+                ".js": "application/javascript; charset=utf-8",
+                ".json": "application/manifest+json; charset=utf-8",
+                ".png": "image/png",
+                ".ico": "image/x-icon",
+                ".svg": "image/svg+xml",
+            }
+            content_type = (
+                tipos.get(ext)
+                or mimetypes.guess_type(str(caminho_arq))[0]
+                or "application/octet-stream"
+            )
+            dados = caminho_arq.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(dados)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "public, max-age=86400")
+            self.end_headers()
+            self.wfile.write(dados)
+            return True
+
         def _responder(self):
             analisado = urlparse(self.path)
             caminho = analisado.path
             parametros = parse_qs(analisado.query)
 
+            # Arquivos públicos (CSS, manifest.json, ícones) ANTES da verificação de login
             if caminho == "/favicon.ico" and self.command == "GET":
+                if self._servir_static("icone.ico"):
+                    return
                 self.send_response(204)
                 self.end_headers()
                 return
 
-            if caminho == "/static/estilo.css" and self.command == "GET":
-                self._enviar(200, CSS, "text/css; charset=utf-8")
+            if caminho.startswith("/static/") and self.command == "GET":
+                if self._servir_static(caminho[len("/static/"):]):
+                    return
+                self.send_response(404)
+                self.end_headers()
                 return
 
             token = self._cookies().get("bipaar", "")
