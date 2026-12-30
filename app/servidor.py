@@ -1,5 +1,6 @@
 import json
 import secrets
+import ssl
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -1714,4 +1715,11 @@ def _esc(texto):
 
 def servir(estado: Estado, host="0.0.0.0", porta=5000) -> ThreadingHTTPServer:
     servidor = ThreadingHTTPServer((host, porta), criar_handler(estado))
+    cert = RAIZ / "cert.pem"
+    key = RAIZ / "key.pem"
+    if cert.exists() and key.exists():
+        contexto = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        contexto.load_cert_chain(certfile=str(cert), keyfile=str(key))
+        servidor.socket = contexto.wrap_socket(
+            servidor.socket, server_side=True)
     return servidor
