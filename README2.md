@@ -14,9 +14,9 @@ Sistema web local para controle de estoque, consulta e cadastro de equipamentos,
 
 O **BipaAR 2.0** centraliza as principais rotinas de controle patrimonial e auxilia os usuários na preparação das Autorizações de Remessa (AR) no e-Docs.
 
-A aplicação possui interface web responsiva, autenticação por usuário, controle de acesso por perfil e banco de dados SQLite mantido no computador servidor.
+A aplicação possui interface web responsiva, suporte a **PWA (atalho com ícone na tela inicial)**, autenticação por usuário, controle de acesso por perfil e banco de dados SQLite mantido no computador servidor.
 
-> **Atenção:** o banco de dados `data/bipaar.db` deve permanecer somente no computador servidor. Os demais computadores acessam o sistema pela rede e não devem manter cópias independentes do banco.
+> **Atenção:** o banco de dados `data/bipaar.db` deve permanecer somente no computador servidor. Os demais computadores e coletores acessam o sistema pela rede e não devem manter cópias independentes do banco.
 
 ## ✨ Funcionalidades
 
@@ -29,6 +29,7 @@ A aplicação possui interface web responsiva, autenticação por usuário, cont
 - Criação, ativação, desativação, redefinição de senha e exclusão de usuários.
 - Proteção contra a exclusão ou desativação da própria conta.
 - Geração do arquivo `data/senha_inicial.txt` com a senha inicial do administrador na primeira execução.
+- Liberação pública da rota `/static/` (CSS, `manifest.json` e ícones) antes da autenticação, permitindo que o navegador baixe os ícones do atalho sem redirecionar para o login.
 
 ### 📦 Cadastro de equipamentos
 
@@ -65,15 +66,25 @@ A aplicação possui interface web responsiva, autenticação por usuário, cont
 - Exportação para CSV compatível com Excel.
 - Arquivo CSV em UTF-8 com BOM e separador `;`.
 
-### 📱 Interface responsiva
+### 📱 Interface responsiva, Leitor TC200 e Câmera
 
-A interface adapta-se a:
+A interface adapta-se a computadores, celulares e coletores de dados (como o **TC200**), com tabelas que possuem rolagem horizontal em telas estreitas.
 
-- Computadores.
-- Celulares.
-- Coletores de dados Zebra, como o TC200.
+- **Leitor físico TC200 (modo teclado/HID):**
+  - Foco automático no primeiro campo de leitura ao abrir a tela (`q`, `patrimonio` ou `numero_serie`).
+  - Nos formulários de cadastro/edição, ao bipar um código e o leitor enviar `Enter`, o sistema **pula automaticamente para o próximo campo** em vez de enviar o formulário pela metade.
+  - Na tela de **Consulta (`q`)**, o `Enter` dispara a busca normalmente.
+- **Leitura por câmera / foto (`@zxing/browser`):**
+  - Disponível como opção complementar para celulares nos campos de leitura (`📷 Ler`).
+  - Modal ajustado à tela (`max-height: 52vh`) mantendo o botão **📸 Tirar foto do código** sempre visível.
+  - Processamento em tons de cinza e alto contraste (`fator = 1.6`) com teste em 4 rotações (`0°`, `90°`, `270°`, `180°`) para auxiliar em etiquetas metálicas com reflexo.
 
-As tabelas possuem rolagem horizontal em telas estreitas.
+### ⭐ PWA e Ícone na Tela Inicial
+
+O sistema conta com `manifest.json` e ícones personalizados com fundo branco sólido e margem interna para não cortar as bordas em nenhum dispositivo:
+
+- **Windows (PC):** atalho `BipaAR 2.0.lnk` na Área de Trabalho usando `app/static/icone.ico`.
+- **Android / TC200 / iOS:** instalável como atalho **Adicionar à tela inicial** com os ícones `icone-192.png` e `icone-512.png`.
 
 ### 🧩 Extensão do e-Docs para Microsoft Edge
 
@@ -89,12 +100,17 @@ BipaAr-2.0/
 │   ├── __init__.py
 │   ├── __main__.py
 │   ├── db.py              # SQLite, estrutura do banco e autenticação
-│   ├── paginas.py         # Estrutura HTML e layout base
+│   ├── paginas.py         # Estrutura HTML, layout base, PWA e scanner TC200/câmera
 │   ├── regras.py          # Textos e regras da fila
 │   ├── servicos.py        # Regras de negócio e operações do sistema
-│   ├── servidor.py        # Servidor HTTP e rotas
+│   ├── servidor.py        # Servidor HTTP/HTTPS, rotas e liberação pública de /static/
 │   └── static/
-│       └── estilo.css     # Estilos responsivos
+│       ├── estilo.css     # Estilos responsivos
+│       ├── manifest.json  # Configuração PWA (nome, cores e ícones)
+│       ├── logo.png       # Imagem base do ícone (fundo branco)
+│       ├── icone-192.png  # Ícone PWA (192x192)
+│       ├── icone-512.png  # Ícone PWA (512x512)
+│       └── icone.ico      # Ícone para atalho do Windows / favicon
 ├── data/
 │   ├── bipaar.db          # Banco de dados central (somente no servidor)
 │   └── senha_inicial.txt  # Senha inicial do administrador, quando gerada
@@ -103,6 +119,8 @@ BipaAr-2.0/
 │   ├── popup.html
 │   └── popup.js           # Consulta a fila no servidor
 ├── tests/                 # Testes automatizados
+├── cert.pem               # Certificado SSL/TLS (HTTPS para celular/TC200)
+├── key.pem                # Chave privada SSL/TLS
 ├── iniciar_bipaar.bat     # Inicia o servidor
 └── parar_bipaar.bat       # Encerra o servidor
 ```
@@ -111,7 +129,7 @@ BipaAr-2.0/
 
 ### 1. Iniciar o servidor
 
-No computador que hospeda o sistema, execute:
+No computador que hospeda o sistema, dê dois cliques no atalho **`BipaAR 2.0`** da Área de Trabalho ou execute:
 
 ```text
 iniciar_bipaar.bat
@@ -123,32 +141,46 @@ Para encerrar ou reiniciar o servidor, utilize:
 parar_bipaar.bat
 ```
 
-O servidor é iniciado na porta `5000`, escutando em `0.0.0.0`.
+O servidor escuta em `0.0.0.0` (quando os arquivos `cert.pem` e `key.pem` existem na raiz, a porta `5000` sobe com **HTTPS**).
 
 ### 2. Acessar o sistema
 
-Abra o navegador no computador servidor ou em outro dispositivo conectado à rede.
-
 | Onde acessar | Endereço |
 |---|---|
-| No próprio servidor | `http://127.0.0.1:5000` |
-| Em outro computador da rede | `http://IP_DO_SERVIDOR:5000` |
+| No próprio servidor (HTTP) | `http://127.0.0.1:5001/login` |
+| Celular / TC200 na rede (HTTPS) | `https://IP_DO_SERVIDOR:5000/login` |
+| Outro PC na rede | `http://IP_DO_SERVIDOR:5000` (ou `https://` se o certificado estiver ativo) |
 
-O endereço de servidor utilizado atualmente na documentação é:
+> **Nota sobre HTTPS no celular/TC200:** na primeira vez que acessar usando o certificado autoassinado (`cert.pem`), o navegador exibirá um aviso de segurança. Toque em **Avançado → Ir para o site** para liberar o acesso e os recursos de câmera/PWA.
 
-```text
-http://10.128.3.130:5000
-```
+### 3. Instalar o ícone na tela inicial (PC, celular e TC200)
 
-Se o IP do servidor mudar, utilize o novo endereço nos acessos dos clientes e na configuração da extensão.
+* **No Windows (PC):** rode no PowerShell dentro da pasta `BipaAr-2.0`:
+  ```powershell
+  $WshShell = New-Object -ComObject WScript.Shell
+  $Desktop = [Environment]::GetFolderPath("Desktop")
+  $Atalho = $WshShell.CreateShortcut("$Desktop\BipaAR 2.0.lnk")
+  $Atalho.TargetPath = "C:\Automação AR\BipaAr-2.0\iniciar_bipaar.bat"
+  $Atalho.WorkingDirectory = "C:\Automação AR\BipaAr-2.0"
+  $Atalho.Description = "Abrir BipaAR 2.0"
+  $Atalho.IconLocation = "C:\Automação AR\BipaAr-2.0\app\static\icone.ico"
+  $Atalho.Save()
+  ```
+* **No Android / TC200 (Chrome ou Edge):**
+  1. Abra `https://IP_DO_SERVIDOR:5000/login`.
+  2. Toque no menu **⋮ (três pontos)** → **Adicionar à tela inicial** → **Adicionar**.
+  *(Se já existia um atalho antigo com ícone genérico, apague-o antes de adicionar novamente.)*
+* **No iPhone (Safari):**
+  1. Abra `https://IP_DO_SERVIDOR:5000/login`.
+  2. Toque em **Compartilhar** → **Adicionar à Tela de Início**.
 
-### 3. Fluxo básico de trabalho
+### 4. Fluxo básico de trabalho
 
-1. Acesse **Cadastro** para registrar um equipamento.
+1. Acesse **Cadastro** para registrar um equipamento (você pode bipar diretamente com o TC200).
 2. Entre em **Consulta** e localize o equipamento.
 3. Confira possíveis duplicidades e, se necessário, edite os dados.
-4. Clique em **Adicionar à fila**.
-5. Acesse **Fila** e revise os equipamentos.
+4. Clique em **+ Fila**.
+5. Acesse **Fila da AR** e revise os equipamentos.
 6. Utilize a extensão do e-Docs no Microsoft Edge para auxiliar no preenchimento da AR.
 7. Depois de conferir a AR no e-Docs, informe sua **Referência da AR** no sistema.
 8. Clique em **Limpar fila** para registrar a saída.
@@ -162,156 +194,23 @@ Se o IP do servidor mudar, utilize o novo endereço nos acessos dos clientes e n
 
 ### 1. Acessar o sistema
 
-No computador cliente, abra o navegador e acesse:
-
-```text
-http://IP_DO_SERVIDOR:5000
-```
-
-Exemplo do endereço atualmente utilizado:
-
-```text
-http://10.128.3.130:5000
-```
+No computador cliente, abra o navegador e acesse o endereço do servidor (`IP_DO_SERVIDOR:5000`).
 
 ### 2. Instalar a extensão no Microsoft Edge
 
-1. Copie somente a pasta `extensao-edocs` para um local fixo no computador do usuario 2. Exemplo:
+1. Copie somente a pasta `extensao-edocs` para um local fixo no computador cliente. Exemplo:
 
    ```text
    C:\BipaAR-Extensao\extensao-edocs
    ```
 
-2. Abra `popup.js` e substitua as ocorrências de `127.0.0.1:5000` ou `localhost:5000` pelo endereço do servidor. Exemplo:
-
-   ```text
-   10.128.3.130:5000
-   ```
-
-3. Abra `manifest.json` e confira se `host_permissions` contém o endereço do servidor:
-
-   ```json
-   "host_permissions": [
-     "http://10.128.3.130:5000/*"
-   ]
-   ```
-
-4. No Microsoft Edge, acesse:
-
-   ```text
-   edge://extensions
-   ```
-
+2. Abra `popup.js` e substitua as ocorrências de `127.0.0.1:5000` ou `localhost:5000` pelo endereço do servidor.
+3. Abra `manifest.json` e confira se `host_permissions` contém o endereço do servidor (`http://IP_DO_SERVIDOR:5000/*` ou `https://IP_DO_SERVIDOR:5000/*`).
+4. No Microsoft Edge, acesse `edge://extensions`.
 5. Ative o **Modo de desenvolvedor**.
-6. Clique em **Carregar sem pacote**.
-7. Selecione a pasta `extensao-edocs`.
-8. No mesmo navegador Edge, entre no BipaAR 2.0 e faça login.
-9. Abra o ícone da extensão para carregar a fila do usuário autenticado.
-
-### 3. Testar a comunicação da extensão
-
-Se a extensão apresentar erro de conexão, abra no mesmo Edge:
-
-```text
-http://10.128.3.130:5000/api/fila
-```
-
-A rota deverá retornar um JSON com as propriedades `usuario` e `itens`.
-
----
-
-## 🔄 Transferir o servidor para outro computador
-
-Se for necessário trocar o computador responsável por hospedar o BipaAR 2.0, siga os passos abaixo para preservar o banco de dados e o histórico.
-
-### 1. Parar o servidor antigo
-
-No computador atual, execute:
-
-```text
-parar_bipaar.bat
-```
-
-Isso evita que o banco esteja em uso durante a cópia.
-
-### 2. Copiar o projeto e os dados
-
-Na nova máquina:
-
-- Clone o repositório ou copie a pasta do projeto.
-- Copie obrigatoriamente o arquivo `data/bipaar.db` da máquina antiga para a pasta `data` da nova máquina.
-- Copie também `data/senha_inicial.txt`, se ainda for necessário.
-
-**Não inicie o novo servidor antes de colocar o banco de dados correto na pasta `data`.**
-
-### 3. Preparar o ambiente Python
-
-Caso o ambiente virtual não tenha sido copiado, abra o PowerShell na pasta do projeto e execute:
-
-```powershell
-cd "C:\Automação AR\BipaAr-2.0"
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install openpyxl
-```
-
-### 4. Descobrir o IP da nova máquina
-
-Execute:
-
-```powershell
-ipconfig
-```
-
-Anote o **Endereço IPv4** do adaptador de rede ativo (Ethernet ou Wi-Fi) que tenha **Gateway Padrão** preenchido. Ignore adaptadores virtuais e de loopback.
-
-### 5. Liberar a porta 5000 no Firewall do Windows
-
-No PowerShell executado como administrador:
-
-```powershell
-New-NetFirewallRule -DisplayName "BipaAR 2.0 (Porta 5000)" -Direction Inbound -Protocol TCP -LocalPort 5000 -Action Allow -Profile Any
-```
-
-Se não tiver permissão de administrador, solicite à equipe de TI a liberação de entrada na porta TCP `5000`.
-
-### 6. Iniciar e validar o servidor
-
-Execute:
-
-```text
-iniciar_bipaar.bat
-```
-
-Confirme que o servidor está escutando na rede:
-
-```powershell
-Get-NetTCPConnection -LocalPort 5000 -State Listen
-```
-
-O resultado esperado deve apresentar:
-
-```text
-LocalAddress : 0.0.0.0
-```
-
-Em outro computador da rede, teste a comunicação:
-
-```powershell
-Test-NetConnection -ComputerName NOVO_IP -Port 5000
-```
-
-O resultado esperado é:
-
-```text
-TcpTestSucceeded : True
-```
-
-### 7. Atualizar os computadores clientes
-
-- Informe o novo endereço `http://NOVO_IP:5000` aos usuários.
-- Nas máquinas que utilizam a extensão, atualize o IP em `popup.js` e `manifest.json`.
-- Acesse `edge://extensions` no Edge e clique em **Recarregar** na extensão.
+6. Clique em **Carregar sem pacote** e selecione a pasta `extensao-edocs`.
+7. No mesmo navegador Edge, entre no BipaAR 2.0 e faça login.
+8. Abra o ícone da extensão para carregar a fila do usuário autenticado.
 
 ---
 
@@ -332,7 +231,7 @@ python -m unittest discover -s tests
 - Faça cópias de segurança do banco antes de mudanças ou migrações.
 - Não exclua equipamentos reais sem conferir os vínculos com fila e histórico.
 - Confira a AR no e-Docs antes de informar sua referência e limpar a fila.
-- Ao trocar o IP do servidor, atualize os endereços usados pelos clientes e pela extensão.
+- Ao trocar o IP do servidor, atualize os endereços usados pelos clientes, pelos atalhos nos coletores TC200 e pela extensão.
 - A liberação de acesso pela rede e do Firewall deve respeitar as regras da equipe de TI.
 
 ---
@@ -343,11 +242,11 @@ python -m unittest discover -s tests
 |---|---|
 | Python | Aplicação e servidor |
 | SQLite | Banco de dados local centralizado |
-| `ThreadingHTTPServer` | Servidor HTTP |
-| HTML e CSS | Interface web |
-| JavaScript | Interações da interface e extensão |
+| `ThreadingHTTPServer` + `ssl` | Servidor HTTP / HTTPS |
+| HTML e CSS | Interface web responsiva e PWA |
+| JavaScript | Interações da interface, suporte TC200 e extensão |
+| `@zxing/browser` | Leitura de código de barras via câmera/foto |
 | Microsoft Edge | Navegador utilizado pela extensão |
-| Extensão Edge | Consulta da fila para auxiliar no fluxo do e-Docs |
 | `unittest` | Testes automatizados |
 
 ---
